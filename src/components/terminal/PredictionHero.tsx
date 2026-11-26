@@ -113,19 +113,19 @@ export const PredictionHero = memo(function PredictionHero({
               <span className="text-amber-400">⏸️ 0U [PASS - FILTERED GATE]</span>
             )}
             {!isLocked && !(prediction?.tier === 'PASS' || prediction?.recommendedStake === '0U') && (prediction?.tier === 'MAX-COVER-L3' || prediction?.recoveryLevel === 3 || (prediction as any)?.recovery_level === 3) && (
-              <span>🔥 LEVEL 3 [4U MAX COVER]</span>
+              <span>🔥 v1 L3 [4U MAX COVER]</span>
             )}
             {!isLocked && !(prediction?.tier === 'PASS' || prediction?.recommendedStake === '0U') && (prediction?.tier === 'RECOVERY-L2' || prediction?.recoveryLevel === 2 || (prediction as any)?.recovery_level === 2) && (
-              <span>🛡️ LEVEL 2 [2U RECOVERY]</span>
+              <span>🛡️ v1 L2 [2U RECOVERY]</span>
             )}
             {!isLocked && !(prediction?.tier === 'PASS' || prediction?.recommendedStake === '0U') && prediction?.tier === 'RESET-L1' && (
-              <span>🛑 LEVEL 1 [1U BASE] (RESET)</span>
+              <span>🛑 v1 L1 [1U BASE] (RESET)</span>
             )}
             {!isLocked && !(prediction?.tier === 'PASS' || prediction?.recommendedStake === '0U') && (prediction?.tier === 'SNIPER' || prediction?.isSniper) && !(prediction?.tier === 'MAX-COVER-L3' || prediction?.tier === 'RECOVERY-L2' || prediction?.tier === 'RESET-L1' || (prediction?.recoveryLevel && prediction.recoveryLevel > 1) || ((prediction as any)?.recovery_level && (prediction as any).recovery_level > 1)) && (
-              <span>🎯 ULTRA-SNIPER [{prediction?.recommendedStake || '2U'}]</span>
+              <span>🎯 v1 SNIPER [{prediction?.recommendedStake || '2U'}]</span>
             )}
             {!isLocked && !(prediction?.tier === 'PASS' || prediction?.recommendedStake === '0U') && (!prediction?.isSniper && (!prediction?.tier || prediction?.tier === 'STANDARD')) && prediction && !(prediction?.tier === 'MAX-COVER-L3' || prediction?.tier === 'RECOVERY-L2' || prediction?.tier === 'RESET-L1' || (prediction?.recoveryLevel && prediction.recoveryLevel > 1) || ((prediction as any)?.recovery_level && (prediction as any).recovery_level > 1)) && (
-              <span>⚡ LEVEL 1 [{prediction?.recommendedStake || '1U'} BASE]</span>
+              <span>⚡ v1 CORE [{prediction?.recommendedStake || '1U'}]</span>
             )}
             {!isLocked && !prediction && (
               <span>⚡ SYNCING FEED...</span>

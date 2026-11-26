@@ -1,6 +1,5 @@
 /**
- * Terminal Page — Main prediction dashboard
- * Replaces d.html + terminal.js — React + TypeScript + Tailwind
+ * Terminal Page — Main prediction dashboard (HIROTO v1)
  */
 
 import { useCallback, useState } from 'react'
@@ -97,7 +96,7 @@ export function TerminalPage() {
             <span className="dot">•</span>
             <span>Single Device Locked</span>
             <span className="dot">•</span>
-            <span>ASTRA PRO v6.0</span>
+            <span>ENGINE v1</span>
           </div>
         </footer>
       </div>

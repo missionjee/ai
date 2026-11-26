@@ -58,9 +58,33 @@ create table if not exists public.global_signals (
     regime text default 'balanced',
     pattern text default 'Standard',
     is_sniper boolean default false,
-    engine_version text default 'gpt 6 astra',
+    engine_version text default 'v1',
     actual_result text,
     actual_number integer,
+    calibrated_p numeric(6,4),
+    hurst_exponent numeric(5,3),
+    shannon_entropy numeric(5,3),
+    moe_expert text,
+    active_submodels jsonb,
+    outcome_win boolean,
+    settled_at timestamptz,
+    created_at timestamptz default now()
+);
+
+create table if not exists public.engine_telemetry (
+    id text primary key,
+    submodel_state jsonb not null default '{}'::jsonb,
+    feature_weights jsonb not null default '{}'::jsonb,
+    rolling_metrics jsonb not null default '{}'::jsonb,
+    last_evaluated_issue text,
+    updated_at timestamptz default now()
+);
+
+create table if not exists public.admin_audit_logs (
+    id bigserial primary key,
+    action text not null,
+    target_key text,
+    details jsonb default '{}'::jsonb,
     created_at timestamptz default now()
 );
 
@@ -117,6 +141,14 @@ begin
     if not pg_try_advisory_xact_lock(749201) then
         return new;
     end if;
+
+    delete from public.global_signals
+    where issue_number not like '20%';
+
+    delete from public.global_signals
+    where actual_number is null
+      and actual_result is null
+      and created_at < now() - interval '2 hours';
 
     select count(*) into v_count
     from public.global_signals
@@ -313,6 +345,14 @@ begin
         );
     end if;
 
+    select predicted_type into v_prediction_type
+    from public.global_signals
+    where issue_number = p_period;
+
+    if v_prediction_type is null or upper(v_prediction_type) not in ('BIG', 'SMALL', 'PASS') then
+        v_prediction_type := nullif(upper(trim(coalesce(p_prediction_type, ''))), '');
+    end if;
+
     update public.user_profiles
     set
         tokens_balance = tokens_balance - 1,
@@ -322,7 +362,7 @@ begin
     returning * into v_user;
 
     insert into public.token_ledger (license_key, period_number, prediction_type, tokens_deducted, device_id)
-    values (upper(trim(p_license_key)), p_period, p_prediction_type, 1, p_device_id);
+    values (upper(trim(p_license_key)), p_period, coalesce(v_prediction_type, 'SIGNAL'), 1, p_device_id);
 
     return json_build_object(
         'success', true,
@@ -526,10 +566,110 @@ begin
 end;
 $$;
 
+create or replace function public.admin_create_license_key(
+    p_license_key text,
+    p_tokens integer default 100,
+    p_expires_days integer default 30,
+    p_role text default 'user'
+)
+returns json
+language plpgsql
+security definer
+as $$
+declare
+    v_key text;
+    v_expires timestamptz;
+    v_row record;
+begin
+    v_key := upper(trim(p_license_key));
+    if v_key is null or length(v_key) < 4 then
+        return json_build_object('success', false, 'error', 'INVALID_KEY');
+    end if;
+
+    v_expires := case
+        when p_expires_days is null or p_expires_days <= 0 then null
+        else now() + make_interval(days => p_expires_days)
+    end;
+
+    insert into public.user_profiles (license_key, tokens_balance, status, role, expires_at)
+    values (v_key, greatest(0, coalesce(p_tokens, 100)), 'active', coalesce(nullif(trim(p_role), ''), 'user'), v_expires)
+    returning * into v_row;
+
+    insert into public.admin_audit_logs (action, target_key, details)
+    values ('CREATE_KEY', v_key, jsonb_build_object('tokens', v_row.tokens_balance, 'expires_days', p_expires_days, 'role', v_row.role));
+
+    return json_build_object('success', true, 'profile', row_to_json(v_row));
+exception when unique_violation then
+    return json_build_object('success', false, 'error', 'KEY_ALREADY_EXISTS');
+end;
+$$;
+
+create or replace function public.admin_reset_device_lock(p_license_key text)
+returns json
+language plpgsql
+security definer
+as $$
+declare
+    v_key text;
+begin
+    v_key := upper(trim(p_license_key));
+    update public.user_profiles
+    set active_device_id = null,
+        device_name = null,
+        updated_at = now()
+    where license_key = v_key;
+
+    if not found then
+        return json_build_object('success', false, 'error', 'KEY_NOT_FOUND');
+    end if;
+
+    insert into public.admin_audit_logs (action, target_key, details)
+    values ('RESET_DEVICE_LOCK', v_key, '{}'::jsonb);
+
+    return json_build_object('success', true, 'license_key', v_key);
+end;
+$$;
+
+create or replace function public.admin_set_license_status(
+    p_license_key text,
+    p_status text
+)
+returns json
+language plpgsql
+security definer
+as $$
+declare
+    v_key text;
+    v_status text;
+begin
+    v_key := upper(trim(p_license_key));
+    v_status := lower(trim(coalesce(p_status, 'active')));
+    if v_status not in ('active', 'suspended', 'revoked') then
+        return json_build_object('success', false, 'error', 'INVALID_STATUS');
+    end if;
+
+    update public.user_profiles
+    set status = v_status,
+        updated_at = now()
+    where license_key = v_key;
+
+    if not found then
+        return json_build_object('success', false, 'error', 'KEY_NOT_FOUND');
+    end if;
+
+    insert into public.admin_audit_logs (action, target_key, details)
+    values ('SET_STATUS', v_key, jsonb_build_object('status', v_status));
+
+    return json_build_object('success', true, 'license_key', v_key, 'status', v_status);
+end;
+$$;
+
 -- 6. HARDENED RLS & GRANTS (Zero anonymous table access)
 alter table public.user_profiles enable row level security;
 alter table public.token_ledger enable row level security;
 alter table public.global_signals enable row level security;
+alter table public.engine_telemetry enable row level security;
+alter table public.admin_audit_logs enable row level security;
 
 drop policy if exists "Allow read access to user_profiles" on public.user_profiles;
 drop policy if exists "Allow insert access to user_profiles" on public.user_profiles;
@@ -554,14 +694,23 @@ create policy "Service role full access on global_signals" on public.global_sign
     for all using (auth.role() = 'service_role') with check (auth.role() = 'service_role');
 
 grant usage on schema public to anon, authenticated, service_role;
-revoke all on public.user_profiles, public.token_ledger, public.global_signals from anon, authenticated;
-grant all on public.user_profiles, public.token_ledger, public.global_signals to service_role;
+revoke all on public.user_profiles, public.token_ledger, public.global_signals, public.engine_telemetry, public.admin_audit_logs from anon, authenticated;
+grant all on public.user_profiles, public.token_ledger, public.global_signals, public.engine_telemetry, public.admin_audit_logs to service_role;
 
 revoke execute on function public.credit_user_tokens(text, integer) from anon, authenticated;
 grant execute on function public.credit_user_tokens(text, integer) to service_role;
 
 revoke execute on function public.delete_license_cascade(text) from anon, authenticated;
 grant execute on function public.delete_license_cascade(text) to service_role;
+
+revoke execute on function public.admin_create_license_key(text, integer, integer, text) from anon, authenticated;
+grant execute on function public.admin_create_license_key(text, integer, integer, text) to service_role;
+
+revoke execute on function public.admin_reset_device_lock(text) from anon, authenticated;
+grant execute on function public.admin_reset_device_lock(text) to service_role;
+
+revoke execute on function public.admin_set_license_status(text, text) from anon, authenticated;
+grant execute on function public.admin_set_license_status(text, text) to service_role;
 
 grant execute on function public.auth_license_device(text, text, text) to anon, authenticated, service_role;
 grant execute on function public.verify_single_device(text, text) to anon, authenticated, service_role;

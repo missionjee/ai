@@ -64,7 +64,7 @@ export const Header = memo(function Header({
           </h1>
           <div className="flex items-center">
             <span className="font-mono text-[9px] font-semibold text-[#f59e0b] bg-amber-500/10 border border-amber-500/20 px-1.5 py-0.5 rounded tracking-wider version-badge">
-              ASTRA PRO v6.0
+              ENGINE v1
             </span>
           </div>
         </div>

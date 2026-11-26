@@ -14,14 +14,22 @@ interface HistoryTableProps {
   onFilterChange: (filter: FilterType) => void
 }
 
-function OutcomeBadge({ predicted, actual }: { predicted: string | null; actual: string | null }) {
+function isPassEntry(item: HistoryEntry): boolean {
+  const pred = String(item.predicted_type || '').toUpperCase()
+  const stake = String(item.stake_units || item.recommendedStake || '').toUpperCase()
+  const tier = String(item.tier || '').toUpperCase()
+  return pred === 'PASS' || stake === '0U' || tier === 'PASS'
+}
+
+function OutcomeBadge({ item, actual }: { item: HistoryEntry; actual: string | null }) {
+  const predicted = item.predicted_type
   if (!predicted || !actual) {
     return <span className="outcome-pill PENDING">PENDING</span>
   }
-  const pred = predicted.toUpperCase()
-  if (pred === 'PASS') {
+  if (isPassEntry(item)) {
     return <span className="outcome-pill PASS">PASS</span>
   }
+  const pred = predicted.toUpperCase()
   if (pred !== 'BIG' && pred !== 'SMALL') {
     return <span className="outcome-pill PENDING">--</span>
   }
@@ -33,13 +41,13 @@ function OutcomeBadge({ predicted, actual }: { predicted: string | null; actual:
   )
 }
 
-function SignalBadge({ type }: { type: string | null }) {
+function SignalBadge({ type, isPass }: { type: string | null; isPass?: boolean }) {
   if (!type) return <span className="text-[#64748b] text-[11px] font-mono">--</span>
   const upper = type.toUpperCase()
-  const variant = upper === 'BIG' ? 'BIG' : upper === 'SMALL' ? 'SMALL' : 'PASS'
+  const variant = isPass ? 'PASS' : (upper === 'BIG' ? 'BIG' : upper === 'SMALL' ? 'SMALL' : 'PASS')
   return (
     <span className={cn('table-signal-badge', variant)}>
-      {upper}
+      {isPass && upper !== 'PASS' ? `${upper} · 0U` : upper}
     </span>
   )
 }
@@ -67,6 +75,7 @@ export const HistoryTable = memo(function HistoryTable({ history, activeFilter, 
   const items = useMemo(() => {
     if (activeFilter === 'WINS') {
       return resolvedList.filter(h => {
+        if (isPassEntry(h)) return false
         const p = String(h.predicted_type || '').toUpperCase()
         const a = getCanonicalType(h)
         return (p === 'BIG' || p === 'SMALL') && Boolean(a) && p === a
@@ -74,6 +83,7 @@ export const HistoryTable = memo(function HistoryTable({ history, activeFilter, 
     }
     if (activeFilter === 'LOSSES') {
       return resolvedList.filter(h => {
+        if (isPassEntry(h)) return false
         const p = String(h.predicted_type || '').toUpperCase()
         const a = getCanonicalType(h)
         return (p === 'BIG' || p === 'SMALL') && Boolean(a) && p !== a
@@ -142,7 +152,8 @@ export const HistoryTable = memo(function HistoryTable({ history, activeFilter, 
                     ? item.actual_number
                     : '-'
                 const predType = item.predicted_type ? String(item.predicted_type).toUpperCase() : null
-                const isWin = (predType === 'BIG' || predType === 'SMALL') && actualType && predType === actualType
+                const passFlag = isPassEntry(item)
+                const isWin = !passFlag && (predType === 'BIG' || predType === 'SMALL') && actualType && predType === actualType
 
                 return (
                   <tr key={item.issue_number || idx} className={cn(isWin && 'row-win')}>
@@ -150,7 +161,7 @@ export const HistoryTable = memo(function HistoryTable({ history, activeFilter, 
                       {period4}
                     </td>
                     <td className="col-signal">
-                      <SignalBadge type={item.predicted_type} />
+                      <SignalBadge type={item.predicted_type} isPass={passFlag} />
                     </td>
                     <td className="col-result">
                       {actualType ? (
@@ -172,7 +183,7 @@ export const HistoryTable = memo(function HistoryTable({ history, activeFilter, 
                     </td>
                     <td className="col-outcome">
                       <OutcomeBadge
-                        predicted={item.predicted_type}
+                        item={item}
                         actual={actualType}
                       />
                     </td>

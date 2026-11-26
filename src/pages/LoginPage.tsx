@@ -126,7 +126,7 @@ export function LoginPage() {
               HIROTO AI
             </h1>
             <p className="text-[11px] text-[#f5b335] font-extrabold tracking-[0.8px]">
-              ASTRA SIGNAL GATEWAY
+              SIGNAL GATEWAY v1
             </p>
           </div>
 

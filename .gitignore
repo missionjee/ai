@@ -5,6 +5,8 @@ keygen.html
 *keygen*
 *key*.html
 scratch/
+local-admin/
+.env.admin*
 node_modules/
 .env
 .env.local

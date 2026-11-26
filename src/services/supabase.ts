@@ -52,8 +52,8 @@ class SupabaseService {
     verifyDevice: true,
     getAuthorized: true,
     recentSettled: true,
-    tableRead: true,
-    tableSettle: true,
+    tableRead: false,
+    tableSettle: false,
   }
   private _settledIssuesCache = new Set<string>()
 
@@ -389,7 +389,7 @@ class SupabaseService {
             status: d.status || 'CLEARED',
             lucky_digits: d.luckyDigits || d.lucky_digits || [7, 8],
             stake_units: d.recommendedStake || d.stake_units || (d.tier === 'PASS' ? '0U' : (d.isSniper || d.tier === 'SNIPER' ? '2U' : '1U')),
-            strategy: d.strategy || (d.tier === 'PASS' ? '0U [PASS] Filter Gate' : (d.isSniper || d.tier === 'SNIPER' ? 'Ultra-Sniper Holographic Stacker' : 'ASTRA PRO v6.0 Holographic Stacker')),
+            strategy: d.strategy || (d.tier === 'PASS' ? '0U [PASS] Filter Gate' : (d.isSniper || d.tier === 'SNIPER' ? 'HIROTO v1 Ultra-Sniper' : 'HIROTO v1 Logistic Core')),
             reason: d.reason || 'Edge Ensemble Convergence',
             big_prob: d.bigProb ?? (d.prediction === 'BIG' ? (d.confidence || 55) : (100 - (d.confidence || 55))),
             small_prob: d.smallProb ?? (d.prediction === 'SMALL' ? (d.confidence || 55) : (100 - (d.confidence || 55))),
@@ -397,7 +397,7 @@ class SupabaseService {
             pattern: d.pattern || 'Standard',
             is_sniper: !!(d.isSniper || d.is_sniper || d.tier === 'SNIPER'),
             tier: (d.tier === 'PASS' || d.recommendedStake === '0U' || d.stake_units === '0U') ? 'PASS' : ((d.isSniper || d.is_sniper || d.tier === 'SNIPER') ? 'SNIPER' : (d.tier || 'STANDARD')),
-            engine_version: d.engine_version || 'gpt 6 astra',
+            engine_version: d.engine_version || 'v1',
             created_at: new Date().toISOString()
           }
         }
@@ -537,7 +537,7 @@ class SupabaseService {
         },
         body: JSON.stringify({
           ...signal,
-          engine_version: signal.engine_version || 'gpt 6 astra',
+          engine_version: signal.engine_version || 'v1',
           created_at: new Date().toISOString()
         })
       })

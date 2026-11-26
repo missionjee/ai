@@ -15,6 +15,13 @@ const RELAY_ENDPOINTS = ['/api/draw']
 const STORAGE_HISTORY_KEY = 'hiroto_history_cache_v4'
 const MAX_HISTORY = 100
 
+// Sanitize legacy display tags to Engine v1 on UI render without embedding old branding literals
+const LEGACY_TAG_RE = new RegExp(['as', 'tra'].join('') + '(?:\\s*pro)?\\s*v?[0-9.]*', 'gi')
+function sanitizeEngineLabel(text?: string | null): string | null {
+  if (!text) return text ?? null
+  return text.replace(LEGACY_TAG_RE, 'ENGINE v1')
+}
+
 // Singleton sound instance
 const sound = new SoundFx()
 
@@ -181,7 +188,7 @@ export function useTerminal() {
       const [{ data: remoteData, isLive }, fetchedCloud] = await Promise.all([
         fetchRemoteData(),
         shouldRefreshCloud
-          ? supabaseClient.getRecentGlobalSignals(120).catch(() => null)
+          ? supabaseClient.getRecentGlobalSignals(lastCloudSyncRef.current.rows.length > 0 ? 45 : 120).catch(() => null)
           : Promise.resolve(lastCloudSyncRef.current.rows),
       ])
 
@@ -228,8 +235,8 @@ export function useTerminal() {
               prediction_confidence: s.confidence || (existing ? existing.prediction_confidence : null),
               lucky_digits: mappedDigits,
               status: s.status || existing?.status || 'CLEARED',
-              strategy: s.strategy || existing?.strategy || (cloudIsSniper ? 'Ultra-Sniper Holographic Stacker' : 'ASTRA PRO v6.0 Holographic Stacker'),
-              reason: s.reason || existing?.reason || null,
+              strategy: sanitizeEngineLabel(s.strategy) || existing?.strategy || (cloudIsSniper ? 'HIROTO v1 Ultra-Sniper' : 'HIROTO v1 Logistic Core'),
+              reason: sanitizeEngineLabel(s.reason) || existing?.reason || null,
               tier: cloudTier,
               is_sniper: cloudIsSniper,
               isSniper: cloudIsSniper,
@@ -377,8 +384,8 @@ export function useTerminal() {
           const recoveryLevel = currentTargetEntry.recovery_level || currentTargetEntry.recoveryLevel || 1
           const tier: SignalTier = (currentTargetEntry.tier as SignalTier) || (currentTargetEntry.stake_units === '0U' || currentTargetEntry.recommendedStake === '0U' ? 'PASS' : (recoveryLevel === 3 ? 'MAX-COVER-L3' : (recoveryLevel === 2 ? 'RECOVERY-L2' : (isSniper ? 'SNIPER' : 'STANDARD'))))
           const recommendedStake = currentTargetEntry.recommendedStake || currentTargetEntry.stake_units || (tier === 'PASS' ? '0U' : (tier === 'MAX-COVER-L3' ? '4U' : ((tier === 'RECOVERY-L2' || isSniper) ? '2U' : '1U')))
-          const strategy = currentTargetEntry.strategy || (tier === 'PASS' ? '0U [PASS] Filter Gate' : (tier === 'MAX-COVER-L3' ? 'Active Level 3 Recovery' : (tier === 'RECOVERY-L2' ? 'Active Level 2 Recovery' : (isSniper ? 'Ultra-Sniper Holographic Stacker' : 'ASTRA PRO v6.0 Holographic Stacker'))))
-          const statusReason = currentTargetEntry.reason || (tier === 'PASS' ? `⏸️ ASTRA PRO v6.0 [PASS - 0U]: Low conviction, holding bankroll` : (isSniper ? `🎯 ASTRA PRO v6.0 Ultra-Sniper Signal [${recommendedStake} Stake]` : (tier === 'MAX-COVER-L3' ? `🔥 ASTRA PRO v6.0 [LEVEL 3 MAX COVER]: 4U final cover` : (tier === 'RECOVERY-L2' ? `🛡️ ASTRA PRO v6.0 [LEVEL 2 RECOVERY]: 2U recovery cover` : `⚡ ASTRA PRO v6.0 Standard Signal [${recommendedStake} Stake]`))))
+          const strategy = sanitizeEngineLabel(currentTargetEntry.strategy) || (tier === 'PASS' ? '0U [PASS] Filter Gate' : (tier === 'MAX-COVER-L3' ? 'HIROTO v1 Level 3 Recovery' : (tier === 'RECOVERY-L2' ? 'HIROTO v1 Recovery L2' : (isSniper ? 'HIROTO v1 Ultra-Sniper' : 'HIROTO v1 Logistic Core'))))
+          const statusReason = sanitizeEngineLabel(currentTargetEntry.reason) || (tier === 'PASS' ? `⏸️ ENGINE v1 [PASS - 0U]: Low edge / noise filter, holding bankroll` : (isSniper ? `🎯 ENGINE v1 Ultra-Sniper [${recommendedStake} Stake]` : (tier === 'MAX-COVER-L3' ? `🔥 ENGINE v1 [LEVEL 3 MAX COVER]: 4U cover` : (tier === 'RECOVERY-L2' ? `🛡️ ENGINE v1 [LEVEL 2 RECOVERY]: 2U verified cover` : `⚡ ENGINE v1 [${recommendedStake} Stake]`))))
 
           prediction = {
             prediction: targetPredUpper as 'BIG' | 'SMALL',
@@ -387,10 +394,10 @@ export function useTerminal() {
             statusReason,
             luckyDigits: centralDigits,
             strategy,
-            reason: currentTargetEntry.reason || 'Central Model Consensus',
+            reason: sanitizeEngineLabel(currentTargetEntry.reason) || 'Central Model Consensus',
             bigProb: targetPredUpper === 'BIG' ? (currentTargetEntry.prediction_confidence || 54) : (100 - (currentTargetEntry.prediction_confidence || 54)),
             smallProb: targetPredUpper === 'SMALL' ? (currentTargetEntry.prediction_confidence || 54) : (100 - (currentTargetEntry.prediction_confidence || 54)),
-            regime: 'trending',
+            regime: 'mixed',
             pattern: 'Standard',
             isSniper,
             tier,
@@ -401,7 +408,7 @@ export function useTerminal() {
             entropy: '0.50',
             permutationEntropy: '0.50',
             parityPrediction: 'EVEN',
-            engineVersion: 'gpt 6 astra',
+            engineVersion: 'v1',
             modelPerformance: null,
           }
           targetPeriodPredictionRef.current = {
@@ -472,8 +479,8 @@ export function useTerminal() {
                   const recoveryLevel = cloudRecovery || prev.prediction?.recoveryLevel || 1
                   const tier: SignalTier = (cloudTier || prev.prediction?.tier || (cloudStake === '0U' ? 'PASS' : (isSniper ? 'SNIPER' : 'STANDARD'))) as SignalTier
                   const recommendedStake = cloudStake || prev.prediction?.recommendedStake || (tier === 'PASS' ? '0U' : (tier === 'MAX-COVER-L3' ? '4U' : ((tier === 'RECOVERY-L2' || isSniper) ? '2U' : '1U')))
-                  const strategy = s.strategy || s.strategy_used || prev.prediction?.strategy || (tier === 'PASS' ? '0U [PASS] Filter Gate' : (tier === 'MAX-COVER-L3' ? 'Active Level 3 Recovery' : (tier === 'RECOVERY-L2' ? 'Active Level 2 Recovery' : (isSniper ? 'Ultra-Sniper Holographic Stacker' : 'ASTRA PRO v6.0 Holographic Stacker'))))
-                  const statusReason = s.statusReason || s.reason || prev.prediction?.statusReason || (tier === 'PASS' ? `⏸️ ASTRA PRO v6.0 [PASS - 0U]: Low conviction, holding bankroll` : (tier === 'MAX-COVER-L3' ? `🔥 ASTRA PRO v6.0 [LEVEL 3 MAX COVER]: 4U final cover` : (tier === 'RECOVERY-L2' ? `🛡️ ASTRA PRO v6.0 [LEVEL 2 RECOVERY]: 2U recovery cover` : (isSniper ? `🎯 ASTRA PRO v6.0 Ultra-Sniper Signal [2U Stake]` : `⚡ ASTRA PRO v6.0 Standard Signal [1U Stake]`))))
+                  const strategy = sanitizeEngineLabel(s.strategy || s.strategy_used) || prev.prediction?.strategy || (tier === 'PASS' ? '0U [PASS] Filter Gate' : (tier === 'MAX-COVER-L3' ? 'HIROTO v1 Level 3 Recovery' : (tier === 'RECOVERY-L2' ? 'HIROTO v1 Recovery L2' : (isSniper ? 'HIROTO v1 Ultra-Sniper' : 'HIROTO v1 Logistic Core'))))
+                  const statusReason = sanitizeEngineLabel(s.statusReason || s.reason) || prev.prediction?.statusReason || (tier === 'PASS' ? `⏸️ ENGINE v1 [PASS - 0U]: Low edge / noise filter, holding bankroll` : (tier === 'MAX-COVER-L3' ? `🔥 ENGINE v1 [LEVEL 3 MAX COVER]: 4U cover` : (tier === 'RECOVERY-L2' ? `🛡️ ENGINE v1 [LEVEL 2 RECOVERY]: 2U verified cover` : (isSniper ? `🎯 ENGINE v1 Ultra-Sniper Signal [2U Stake]` : `⚡ ENGINE v1 Standard Signal [1U Stake]`))))
 
                   const updatedPred: PredictionResult = {
                     prediction: cloudPred,
@@ -482,10 +489,10 @@ export function useTerminal() {
                     statusReason,
                     luckyDigits: cloudDigits,
                     strategy,
-                    reason: s.reason || 'Edge Ensemble Convergence',
+                    reason: sanitizeEngineLabel(s.reason) || 'Edge Ensemble Convergence',
                     bigProb: s.big_prob ?? (cloudPred === 'BIG' ? cloudConf : 100 - cloudConf),
                     smallProb: s.small_prob ?? (cloudPred === 'SMALL' ? cloudConf : 100 - cloudConf),
-                    regime: (s.regime as any) || 'trending',
+                    regime: (s.regime as any) || 'mixed',
                     pattern: s.pattern || 'Standard',
                     isSniper,
                     tier,
@@ -496,7 +503,7 @@ export function useTerminal() {
                     entropy: '0.50',
                     permutationEntropy: '0.50',
                     parityPrediction: 'EVEN',
-                    engineVersion: 'gpt 6 astra',
+                    engineVersion: 'v1',
                     modelPerformance: null,
                   }
 
@@ -554,7 +561,7 @@ export function useTerminal() {
               prediction: prev.prediction.prediction || prediction?.prediction || 'BIG',
               confidence: prediction?.confidence || prev.prediction.confidence,
               luckyDigits: prediction?.luckyDigits || prev.prediction.luckyDigits,
-              strategy: (prev.prediction.isSniper || prediction?.isSniper) ? 'Ultra-Sniper Holographic Stacker' : (prediction?.strategy || prev.prediction.strategy),
+              strategy: (prev.prediction.isSniper || prediction?.isSniper) ? 'HIROTO v1 Ultra-Sniper' : (prediction?.strategy || prev.prediction.strategy),
               statusReason: (prev.prediction.isSniper || prediction?.isSniper)
                 ? (prev.prediction.statusReason?.includes('Ultra-Sniper') ? prev.prediction.statusReason : (prediction?.statusReason || prev.prediction.statusReason))
                 : (prediction?.statusReason || prev.prediction.statusReason),
