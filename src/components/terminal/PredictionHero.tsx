@@ -43,17 +43,18 @@ export const PredictionHero = memo(function PredictionHero({
 }: PredictionHeroProps) {
   const [isCopied, setIsCopied] = useState(false)
   const isLocked = tokensBalance <= 0
-  const signalKey = isLocked ? 'LOCKED' : (prediction?.prediction === 'SMALL' ? 'SMALL' : 'BIG')
-  const signalText = isLocked ? 'LOCKED' : (prediction?.prediction === 'SMALL' ? 'SMALL' : 'BIGGG')
-  
+  const isSyncing = !isLocked && !prediction
+  const signalKey = isLocked ? 'LOCKED' : isSyncing ? 'SYNCING' : (prediction?.prediction === 'SMALL' ? 'SMALL' : 'BIG')
+  const signalText = isLocked ? 'LOCKED' : isSyncing ? 'SYNCING' : (prediction?.prediction === 'SMALL' ? 'SMALL' : 'BIGGG')
+
   const signalRange =
-    signalKey === 'BIG'
-      ? '5 · 6 · 7 · 8 · 9'
-      : signalKey === 'SMALL'
-      ? '0 · 1 · 2 · 3 · 4'
-      : isLocked
+    isLocked
       ? '0 TOKENS AVAILABLE • RECHARGE KEY'
-      : '5 · 6 · 7 · 8 · 9'
+      : isSyncing
+      ? 'AWAITING CENTRAL SIGNAL...'
+      : signalKey === 'BIG'
+      ? '5 · 6 · 7 · 8 · 9'
+      : '0 · 1 · 2 · 3 · 4'
 
   const confidence = isLocked ? 0 : (prediction?.confidence || 0)
   const defaultLuckyBig = [7, 8]
@@ -135,7 +136,7 @@ export const PredictionHero = memo(function PredictionHero({
         </div>
 
         {/* Quick Details & Action */}
-        {!isLocked && (
+        {!isLocked && prediction && (
           <div className="signal-action-wrap">
             {/* Confidence Bar */}
             <div className="confidence-wrap">
@@ -180,6 +181,17 @@ export const PredictionHero = memo(function PredictionHero({
                 <span>{isCopied ? '✓' : '📋'}</span>
                 <span>{isCopied ? 'COPIED!' : 'Copy'}</span>
               </button>
+            </div>
+          </div>
+        )}
+
+        {!isLocked && !prediction && (
+          <div className="signal-action-wrap">
+            <div className="confidence-wrap">
+              <div className="confidence-header">
+                <span>Synchronizing Central Cloud Signal</span>
+                <strong>SYNCING</strong>
+              </div>
             </div>
           </div>
         )}

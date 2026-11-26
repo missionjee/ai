@@ -514,8 +514,9 @@ body::before {
   text-shadow: 0 2px 4px rgba(0, 0, 0, 0.8);
 }
 
-/* LOCKED: Neutral Dark Charcoal */
-.signal-banner.LOCKED {
+/* LOCKED / SYNCING: Neutral Dark Charcoal */
+.signal-banner.LOCKED,
+.signal-banner.SYNCING {
   background: linear-gradient(180deg, #131720 0%, #090b10 100%);
   border: 1px solid #1e293b;
   border-top: 1px solid #334155;
@@ -537,7 +538,8 @@ body::before {
   line-height: 1;
 }
 
-.signal-banner.LOCKED .signal-text {
+.signal-banner.LOCKED .signal-text,
+.signal-banner.SYNCING .signal-text {
   color: var(--text-muted);
   font-size: 26px;
 }
@@ -818,7 +820,8 @@ body::before {
   font-weight: 800;
 }
 
-.hist-outcome.PENDING {
+.hist-outcome.PENDING,
+.hist-outcome.PASS {
   background: rgba(148, 163, 184, 0.1);
   color: var(--text-muted);
   border: 1px solid #334155;
@@ -834,6 +837,12 @@ body::before {
 .hist-signal.SMALL {
   color: #38bdf8;
   font-weight: 800;
+  font-family: var(--font-mono);
+}
+
+.hist-signal.PASS {
+  color: var(--text-muted);
+  font-weight: 700;
   font-family: var(--font-mono);
 }
 
@@ -1124,7 +1133,8 @@ body.theme-white .signal-banner.SMALL .signal-range {
 }
 
 body.theme-white .signal-banner.LOCKED,
-body.theme-white .signal-banner.HOLD {
+body.theme-white .signal-banner.HOLD,
+body.theme-white .signal-banner.SYNCING {
   background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%) !important;
   border: 2px solid #cbd5e1 !important;
   border-top: 2px solid #e2e8f0 !important;
@@ -1133,12 +1143,14 @@ body.theme-white .signal-banner.HOLD {
 }
 
 body.theme-white .signal-banner.LOCKED .signal-text,
-body.theme-white .signal-banner.HOLD .signal-text {
+body.theme-white .signal-banner.HOLD .signal-text,
+body.theme-white .signal-banner.SYNCING .signal-text {
   color: #334155 !important;
 }
 
 body.theme-white .signal-banner.LOCKED .signal-tag,
-body.theme-white .signal-banner.HOLD .signal-tag {
+body.theme-white .signal-banner.HOLD .signal-tag,
+body.theme-white .signal-banner.SYNCING .signal-tag {
   color: #b45309 !important;
   font-weight: 900 !important;
 }

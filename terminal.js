@@ -9,7 +9,6 @@
  * - Zero-Lag Pure DOM Updates (No heavy animation loops)
  */
 
-import { PredictionEngine } from "./engine.js";
 import { supabaseClient, SUPABASE_CONFIG } from "./supabaseClient.js";
 
 // Configuration
@@ -138,7 +137,6 @@ const HistoryStore = {
 };
 
 // Application State
-const engine = new PredictionEngine();
 const sound = new SoundFx();
 
 const state = {
@@ -292,12 +290,16 @@ async function syncCycle() {
         });
 
         // Always hydrate authoritative historical dataset from Supabase global_signals
+        let hasFreshCloudFeed = false;
         try {
             const cloudHistory = await supabaseClient.getRecentGlobalSignals(60);
             if (Array.isArray(cloudHistory)) {
+                const nowMs = Date.now();
+                const recentValidIssues = new Set([0, 1, 2, 3].map(m => PeriodHelper.getCurrentPeriod(new Date(nowMs - m * 60000))));
                 cloudHistory.forEach(s => {
                     if (s && s.issue_number) {
                         const k = String(s.issue_number).trim();
+                        if (recentValidIssues.has(k)) hasFreshCloudFeed = true;
                         const existing = historyMap.get(k);
                         const rawDigits = s.lucky_digits || s.luckyDigits || (existing ? existing.lucky_digits : null);
                         const mappedDigits = rawDigits ? ensureLuckyDigits(rawDigits, s.predicted_type) : null;
@@ -318,6 +320,7 @@ async function syncCycle() {
                 });
             }
         } catch (e) {}
+        if (hasFreshCloudFeed) state.isLiveFeed = true;
 
         let newlySettled = false;
         let latestSettledIssue = null;
@@ -396,7 +399,6 @@ async function syncCycle() {
             return hasNum || hasRes;
         });
 
-        const backfillLimit = Math.min(30, resolvedHistory.length);
         for (let i = resolvedHistory.length - 1; i >= 0; i--) {
             const entry = resolvedHistory[i];
             const num = entry.actual_number !== null && entry.actual_number !== undefined && !isNaN(Number(entry.actual_number))
@@ -405,22 +407,6 @@ async function syncCycle() {
             const actualStr = num !== null ? (num >= 5 ? "BIG" : "SMALL") : String(entry.actual_result || "BIG").toUpperCase();
             entry.actual_result = actualStr;
             entry.actual_number = num;
-
-            if (!entry.predicted_type && i < backfillLimit) {
-                const priorSlice = resolvedHistory.slice(i + 1, i + 121);
-                if (priorSlice.length >= 5) {
-                    const histPred = engine.predict(priorSlice);
-                    entry.predicted_type = histPred.prediction;
-                    entry.prediction_confidence = histPred.confidence;
-                    entry.lucky_digits = histPred.luckyDigits;
-                    entry.stake_units = histPred.recommendedStake;
-                } else {
-                    const fallback = num !== null ? (num >= 5 ? "BIG" : "SMALL") : "BIG";
-                    entry.predicted_type = fallback;
-                    entry.prediction_confidence = 55;
-                    entry.lucky_digits = ensureLuckyDigits(null, fallback);
-                }
-            }
         }
 
         const prevEntry = historyMap.get(previousPeriod);
@@ -431,25 +417,27 @@ async function syncCycle() {
             sound.playTick();
         }
 
-        // Check token balance from Supabase / local
+        // Check token balance from Supabase / session
         state.tokensBalance = supabaseClient.getTokenBalance();
 
         // Check if target period already exists in history from Supabase
-        let currentTargetEntry = historyMap.get(String(currentTargetPeriod));
+        const currentTargetEntry = historyMap.get(String(currentTargetPeriod));
+        const targetPredUpper = String(currentTargetEntry?.predicted_type || "").toUpperCase();
+        const hasAuthoritativeTarget = targetPredUpper === "BIG" || targetPredUpper === "SMALL";
 
         if (state.tokensBalance > 0) {
-            if (currentTargetEntry && currentTargetEntry.predicted_type) {
-                const centralDigits = ensureLuckyDigits(currentTargetEntry.lucky_digits, currentTargetEntry.predicted_type);
+            if (currentTargetEntry && hasAuthoritativeTarget) {
+                const centralDigits = ensureLuckyDigits(currentTargetEntry.lucky_digits, targetPredUpper);
                 state.prediction = {
-                    prediction: currentTargetEntry.predicted_type,
+                    prediction: targetPredUpper,
                     confidence: currentTargetEntry.prediction_confidence || 54,
                     status: currentTargetEntry.status || 'CLEARED',
                     statusReason: currentTargetEntry.reason || 'Verified Quantum Signal (Supabase)',
                     luckyDigits: centralDigits,
                     strategy: currentTargetEntry.strategy || 'ASTRA PRO v6.0 Holographic Stacker',
                     reason: currentTargetEntry.reason || 'Central Quantum Model Consensus',
-                    bigProb: currentTargetEntry.predicted_type === 'BIG' ? (currentTargetEntry.prediction_confidence || 54) : (100 - (currentTargetEntry.prediction_confidence || 54)),
-                    smallProb: currentTargetEntry.predicted_type === 'SMALL' ? (currentTargetEntry.prediction_confidence || 54) : (100 - (currentTargetEntry.prediction_confidence || 54)),
+                    bigProb: targetPredUpper === 'BIG' ? (currentTargetEntry.prediction_confidence || 54) : (100 - (currentTargetEntry.prediction_confidence || 54)),
+                    smallProb: targetPredUpper === 'SMALL' ? (currentTargetEntry.prediction_confidence || 54) : (100 - (currentTargetEntry.prediction_confidence || 54)),
                     regime: 'mixed',
                     pattern: 'Standard',
                     isSniper: !!currentTargetEntry.is_sniper,
@@ -457,28 +445,15 @@ async function syncCycle() {
                     recommendedStake: currentTargetEntry.stake_units || '1U'
                 };
             } else {
-                // Optimistic local UI preview while central Cloudflare Worker signal resolves
-                const localEngineResult = engine.predict(resolvedHistory, { autoRecovery: true });
-                state.prediction = localEngineResult;
-
-                historyMap.set(String(currentTargetPeriod), {
-                    issue_number: String(currentTargetPeriod),
-                    predicted_type: localEngineResult.prediction,
-                    prediction_confidence: localEngineResult.confidence,
-                    lucky_digits: localEngineResult.luckyDigits,
-                    actual_result: null,
-                    actual_number: null,
-                    status: localEngineResult.status,
-                    reason: localEngineResult.statusReason || localEngineResult.reason,
-                    strategy: localEngineResult.strategy,
-                    stake_units: localEngineResult.recommendedStake
-                });
+                state.prediction = null;
             }
 
-            // Async authoritative backend signal check (requested once per period)
-            if (state.authRequestedPeriod !== currentTargetPeriod) {
+            // Async authoritative backend signal check (retried cleanly on transient misses)
+            if (!state.authInFlight && state.authRequestedPeriod !== currentTargetPeriod && !state.prediction) {
                 state.authRequestedPeriod = currentTargetPeriod;
+                state.authInFlight = true;
                 supabaseClient.getAuthorizedPrediction(currentTargetPeriod).then(authResult => {
+                    state.authInFlight = false;
                     if (authResult) {
                         if (typeof authResult.tokensBalance === 'number') {
                             state.tokensBalance = authResult.tokensBalance;
@@ -486,7 +461,11 @@ async function syncCycle() {
                         if (authResult.success && authResult.signal && authResult.signal.issue_number === currentTargetPeriod) {
                             const s = authResult.signal;
                             const rawPred = String(s.predicted_type || '').toUpperCase();
-                            const cloudPred = (rawPred === 'BIG' || rawPred === 'SMALL') ? rawPred : 'BIG';
+                            if (rawPred !== 'BIG' && rawPred !== 'SMALL') {
+                                if (state.authRequestedPeriod === currentTargetPeriod) state.authRequestedPeriod = null;
+                                return;
+                            }
+                            const cloudPred = rawPred;
                             const cloudConf = s.confidence || s.prediction_confidence || 54;
                             const cloudDigits = ensureLuckyDigits(s.lucky_digits || s.luckyDigits, cloudPred);
 
@@ -516,9 +495,16 @@ async function syncCycle() {
                                 recommendedStake: s.stake_units || '1U'
                             };
                             renderUI();
+                        } else if (!['DEVICE_MISMATCH', 'INSUFFICIENT_TOKENS', 'KEY_DELETED'].includes(authResult.error || '')) {
+                            if (state.authRequestedPeriod === currentTargetPeriod) state.authRequestedPeriod = null;
                         }
+                    } else if (state.authRequestedPeriod === currentTargetPeriod) {
+                        state.authRequestedPeriod = null;
                     }
-                }).catch(() => {});
+                }).catch(() => {
+                    state.authInFlight = false;
+                    if (state.authRequestedPeriod === currentTargetPeriod) state.authRequestedPeriod = null;
+                });
             }
         } else {
             state.prediction = null;
@@ -539,8 +525,9 @@ function calculateStreak(history) {
     const resolved = history.filter(h => {
         const hasNum = h.actual_number !== null && h.actual_number !== undefined;
         const hasRes = h.actual_result !== null && h.actual_result !== undefined && String(h.actual_result).toLowerCase() !== 'waiting' && String(h.actual_result).toLowerCase() !== 'pending';
-        const isPass = h.tier === 'PASS' || h.stake_units === '0U';
-        return (hasNum || hasRes) && h.predicted_type && !isPass;
+        const predUpper = String(h.predicted_type || "").toUpperCase();
+        const isPass = h.tier === 'PASS' || h.stake_units === '0U' || predUpper === 'PASS';
+        return (hasNum || hasRes) && (predUpper === 'BIG' || predUpper === 'SMALL') && !isPass;
     });
 
     for (const h of resolved) {
@@ -572,15 +559,12 @@ function renderUI() {
 
     // 2. Status Pill
     if (UI.statusPill && UI.statusText) {
-        if (state.isResolving) {
-            UI.statusPill.className = "status-pill resolving";
-            UI.statusText.textContent = "SYNCING";
-        } else if (state.isLiveFeed) {
+        if (!state.isResolving && state.isLiveFeed) {
             UI.statusPill.className = "status-pill";
             UI.statusText.textContent = "LIVE";
         } else {
-            UI.statusPill.className = "status-pill demo";
-            UI.statusText.textContent = "LOCAL";
+            UI.statusPill.className = "status-pill resolving";
+            UI.statusText.textContent = "SYNCING";
         }
     }
 
@@ -628,6 +612,18 @@ function renderUI() {
         if (UI.metricConsensus) {
             UI.metricConsensus.textContent = `${Math.max(p.bigProb || 50, p.smallProb || 50)}%`;
         }
+    } else {
+        if (UI.signalBanner && UI.signalText && UI.signalRange) {
+            UI.signalBanner.className = "signal-banner SYNCING";
+            UI.signalText.textContent = "SYNCING";
+            UI.signalRange.textContent = "AWAITING CENTRAL SIGNAL...";
+        }
+        if (UI.signalTag) UI.signalTag.textContent = "⚡ SYNCHRONIZING FEED...";
+        if (UI.confidencePct) UI.confidencePct.textContent = "--%";
+        if (UI.confidenceBar) UI.confidenceBar.style.width = "0%";
+        if (UI.luckyDigit1) UI.luckyDigit1.textContent = "-";
+        if (UI.luckyDigit2) UI.luckyDigit2.textContent = "-";
+        if (UI.metricConsensus) UI.metricConsensus.textContent = "--";
     }
 
     renderHistoryTable();
@@ -659,13 +655,13 @@ function renderHistoryTable() {
         items = resolvedList.filter(h => {
             const p = String(h.predicted_type || "").toUpperCase();
             const a = getCanonicalType(h);
-            return p && a && p === a;
+            return (p === "BIG" || p === "SMALL") && a && p === a;
         }).slice(0, 30);
     } else if (state.activeFilter === "LOSSES") {
         items = resolvedList.filter(h => {
             const p = String(h.predicted_type || "").toUpperCase();
             const a = getCanonicalType(h);
-            return !p || !a || p !== a;
+            return (p === "BIG" || p === "SMALL") && a && p !== a;
         }).slice(0, 30);
     }
 
@@ -682,10 +678,12 @@ function renderHistoryTable() {
         const predType = (item.predicted_type || "").toUpperCase();
         const actualType = getCanonicalType(item);
         const actualNum = item.actual_number !== undefined && item.actual_number !== null ? item.actual_number : "-";
-        const isWin = predType && actualType && predType === actualType;
+        const isWin = (predType === "BIG" || predType === "SMALL") && actualType && predType === actualType;
 
         let outcomeHtml = `<span class="hist-outcome PENDING">PENDING</span>`;
-        if (predType && actualType) {
+        if (predType === "PASS") {
+            outcomeHtml = `<span class="hist-outcome PASS">PASS</span>`;
+        } else if ((predType === "BIG" || predType === "SMALL") && actualType) {
             outcomeHtml = isWin ? `<span class="hist-outcome WIN">✓ WIN</span>` : `<span class="hist-outcome LOSS">✗ LOSS</span>`;
         }
 

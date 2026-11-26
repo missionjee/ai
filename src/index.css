@@ -604,7 +604,7 @@
     box-shadow: 0 10px 30px var(--cobalt-glow);
   }
 
-  .signal-banner.HOLD, .signal-banner.LOCKED {
+  .signal-banner.HOLD, .signal-banner.LOCKED, .signal-banner.SYNCING {
     background: var(--hold-slab-bg);
     border: 1.5px solid var(--hold-border);
     border-top: 1.5px solid var(--hold-border-top);
@@ -620,7 +620,8 @@
   }
 
   .signal-banner.HOLD .signal-tag,
-  .signal-banner.LOCKED .signal-tag {
+  .signal-banner.LOCKED .signal-tag,
+  .signal-banner.SYNCING .signal-tag {
     color: var(--hold-tag);
   }
 
@@ -655,7 +656,8 @@
   }
 
   .signal-banner.HOLD .signal-text,
-  .signal-banner.LOCKED .signal-text {
+  .signal-banner.LOCKED .signal-text,
+  .signal-banner.SYNCING .signal-text {
     color: var(--hold-text);
     font-size: 32px;
     letter-spacing: 2px;
@@ -670,7 +672,8 @@
   }
 
   .signal-banner.HOLD .signal-range,
-  .signal-banner.LOCKED .signal-range {
+  .signal-banner.LOCKED .signal-range,
+  .signal-banner.SYNCING .signal-range {
     color: var(--hold-range);
   }
 
@@ -1030,6 +1033,10 @@
     color: var(--cobalt-signal);
   }
 
+  .table-signal-badge.PASS {
+    color: var(--text-muted);
+  }
+
   .result-group {
     display: inline-flex;
     align-items: center;
@@ -1074,7 +1081,8 @@
     color: #fda4af;
   }
 
-  .outcome-pill.PENDING {
+  .outcome-pill.PENDING,
+  .outcome-pill.PASS {
     background: var(--pill-bg);
     border: 1px solid var(--border-edge);
     color: var(--text-muted);

@@ -7,7 +7,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { PeriodHelper } from '@/engine/periodHelper'
 import { SoundFx } from '@/engine/soundFx'
-import { PredictionEngine } from '@/engine/PredictionEngine'
 import { supabaseClient } from '@/services/supabase'
 import type { AppState, FilterType, GlobalSignal, HistoryEntry, PredictionResult, SignalTier } from '@/types'
 
@@ -117,7 +116,6 @@ export function useTerminal() {
   const [soundEnabled, setSoundEnabled] = useState(sound.enabled)
   const [deferredPwaPrompt, setDeferredPwaPrompt] = useState<BeforeInstallPromptEvent | null>(null)
 
-  const engineRef = useRef<PredictionEngine | null>(null)
   const settledIssuesRef = useRef<Set<string>>(new Set())
   const lastCloudSyncRef = useRef<{ timestamp: number; period: string; rows: GlobalSignal[] }>({
     timestamp: 0,
@@ -134,6 +132,7 @@ export function useTerminal() {
     isAuthoritative: boolean;
   } | null>(null)
   const authRequestedPeriodRef = useRef<string | null>(null)
+  const authInFlightRef = useRef(false)
 
   const showToast = useCallback((text: string) => {
     setToast(text)
@@ -146,8 +145,9 @@ export function useTerminal() {
     const resolved = history.filter(h => {
       const hasNum = h.actual_number !== null && h.actual_number !== undefined
       const hasRes = h.actual_result !== null && h.actual_result !== undefined && String(h.actual_result).toLowerCase() !== 'waiting'
-      const isPass = h.tier === 'PASS' || h.stake_units === '0U' || h.recommendedStake === '0U'
-      return (hasNum || hasRes) && h.predicted_type && !isPass
+      const predUpper = String(h.predicted_type || '').toUpperCase()
+      const isPass = h.tier === 'PASS' || h.stake_units === '0U' || h.recommendedStake === '0U' || predUpper === 'PASS'
+      return (hasNum || hasRes) && (predUpper === 'BIG' || predUpper === 'SMALL') && !isPass
     })
     for (const h of resolved) {
       const num = (h.actual_number !== null && h.actual_number !== undefined && !isNaN(Number(h.actual_number)))
@@ -326,10 +326,7 @@ export function useTerminal() {
         return hasNum || hasRes
       })
 
-      const engine = engineRef.current ?? (engineRef.current = new PredictionEngine())
-
-      // Canonicalize actual results & chronologically backfill recent missing historical signals
-      const backfillLimit = Math.min(30, resolvedHistory.length)
+      // Canonicalize actual results strictly from cloud/upstream data without inventing local fallback predictions
       for (let i = resolvedHistory.length - 1; i >= 0; i--) {
         const entry = resolvedHistory[i]
         const num = entry.actual_number !== null && entry.actual_number !== undefined && !isNaN(Number(entry.actual_number))
@@ -338,29 +335,16 @@ export function useTerminal() {
         const actualStr = num !== null ? (num >= 5 ? 'BIG' : 'SMALL') : String(entry.actual_result || 'BIG').toUpperCase()
         entry.actual_result = actualStr
         entry.actual_number = num
-
-        if (!entry.predicted_type && i < backfillLimit) {
-          const priorSlice = resolvedHistory.slice(i + 1, i + 121)
-          if (priorSlice.length >= 5) {
-            const histPred = engine.predict(priorSlice)
-            entry.predicted_type = histPred.prediction
-            entry.prediction_confidence = histPred.confidence
-            entry.lucky_digits = histPred.luckyDigits
-            entry.tier = histPred.tier
-            entry.stake_units = histPred.recommendedStake
-          } else {
-            const fallback: 'BIG' | 'SMALL' = num !== null ? (num >= 5 ? 'BIG' : 'SMALL') : 'BIG'
-            entry.predicted_type = fallback
-            entry.prediction_confidence = 55
-            entry.lucky_digits = ensureLuckyDigits(null, fallback)
-          }
-        }
       }
 
       // Check if the previous period has settled
       const prevEntry = historyMap.get(previousPeriod)
       const isPreviousSettled = prevEntry && prevEntry.actual_result !== null && prevEntry.actual_result !== undefined
       const isResolvingNow = !isPreviousSettled
+
+      const recentValidIssues = new Set([0, 1, 2, 3].map(m => PeriodHelper.getCurrentPeriod(new Date(nowMs - m * 60000))))
+      const hasFreshCloudFeed = Array.isArray(cloudHistory) && cloudHistory.some(s => s?.issue_number && recentValidIssues.has(String(s.issue_number).trim()))
+      const effectiveIsLive = isLive || hasFreshCloudFeed
 
       if (newlySettled && isPreviousSettled && lastResolvedIssueRef.current !== previousPeriod) {
         lastResolvedIssueRef.current = previousPeriod
@@ -371,21 +355,24 @@ export function useTerminal() {
       if (targetPeriodPredictionRef.current && targetPeriodPredictionRef.current.period !== currentTargetPeriod) {
         targetPeriodPredictionRef.current = null
         authRequestedPeriodRef.current = null
+        authInFlightRef.current = false
       }
 
-      // Prepare target period prediction
+      // Prepare target period prediction strictly from central authoritative backend
       const session = supabaseClient.getSession()
       const hasActiveSession = !!(session && session.key)
       const tokensBalance = hasActiveSession ? supabaseClient.getTokenBalance() : 0
-      let currentTargetEntry = historyMap.get(currentTargetPeriod)
+      const currentTargetEntry = historyMap.get(currentTargetPeriod)
+      const targetPredUpper = String(currentTargetEntry?.predicted_type || '').toUpperCase()
+      const hasAuthoritativeTarget = targetPredUpper === 'BIG' || targetPredUpper === 'SMALL'
       let prediction: PredictionResult | null = null
 
       if (tokensBalance > 0 && hasActiveSession) {
         // Reuse sticky locked prediction if already established for this exact period
         if (targetPeriodPredictionRef.current && targetPeriodPredictionRef.current.period === currentTargetPeriod) {
           prediction = targetPeriodPredictionRef.current.prediction
-        } else if (currentTargetEntry && currentTargetEntry.predicted_type) {
-          const centralDigits = ensureLuckyDigits(currentTargetEntry.lucky_digits, currentTargetEntry.predicted_type)
+        } else if (currentTargetEntry && hasAuthoritativeTarget) {
+          const centralDigits = ensureLuckyDigits(currentTargetEntry.lucky_digits, targetPredUpper)
           const isSniper = !!(currentTargetEntry.isSniper ?? currentTargetEntry.is_sniper ?? (currentTargetEntry.tier === 'SNIPER'))
           const recoveryLevel = currentTargetEntry.recovery_level || currentTargetEntry.recoveryLevel || 1
           const tier: SignalTier = (currentTargetEntry.tier as SignalTier) || (currentTargetEntry.stake_units === '0U' || currentTargetEntry.recommendedStake === '0U' ? 'PASS' : (recoveryLevel === 3 ? 'MAX-COVER-L3' : (recoveryLevel === 2 ? 'RECOVERY-L2' : (isSniper ? 'SNIPER' : 'STANDARD'))))
@@ -394,15 +381,15 @@ export function useTerminal() {
           const statusReason = currentTargetEntry.reason || (tier === 'PASS' ? `⏸️ ASTRA PRO v6.0 [PASS - 0U]: Low conviction, holding bankroll` : (isSniper ? `🎯 ASTRA PRO v6.0 Ultra-Sniper Signal [${recommendedStake} Stake]` : (tier === 'MAX-COVER-L3' ? `🔥 ASTRA PRO v6.0 [LEVEL 3 MAX COVER]: 4U final cover` : (tier === 'RECOVERY-L2' ? `🛡️ ASTRA PRO v6.0 [LEVEL 2 RECOVERY]: 2U recovery cover` : `⚡ ASTRA PRO v6.0 Standard Signal [${recommendedStake} Stake]`))))
 
           prediction = {
-            prediction: currentTargetEntry.predicted_type as 'BIG' | 'SMALL',
+            prediction: targetPredUpper as 'BIG' | 'SMALL',
             confidence: currentTargetEntry.prediction_confidence || 54,
             status: (currentTargetEntry.status as any) || 'CLEARED',
             statusReason,
             luckyDigits: centralDigits,
             strategy,
             reason: currentTargetEntry.reason || 'Central Model Consensus',
-            bigProb: currentTargetEntry.predicted_type === 'BIG' ? (currentTargetEntry.prediction_confidence || 54) : (100 - (currentTargetEntry.prediction_confidence || 54)),
-            smallProb: currentTargetEntry.predicted_type === 'SMALL' ? (currentTargetEntry.prediction_confidence || 54) : (100 - (currentTargetEntry.prediction_confidence || 54)),
+            bigProb: targetPredUpper === 'BIG' ? (currentTargetEntry.prediction_confidence || 54) : (100 - (currentTargetEntry.prediction_confidence || 54)),
+            smallProb: targetPredUpper === 'SMALL' ? (currentTargetEntry.prediction_confidence || 54) : (100 - (currentTargetEntry.prediction_confidence || 54)),
             regime: 'trending',
             pattern: 'Standard',
             isSniper,
@@ -422,48 +409,24 @@ export function useTerminal() {
             prediction,
             isAuthoritative: true
           }
-        } else {
-          // Optimistic local UI preview while awaiting authoritative central Cloudflare Worker + Supabase RPC signal
-          const localEngineResult = engine.predict(resolvedHistory, { autoRecovery: true })
-          prediction = localEngineResult
-
-          historyMap.set(currentTargetPeriod, {
-            issue_number: currentTargetPeriod,
-            predicted_type: localEngineResult.prediction,
-            prediction_confidence: localEngineResult.confidence,
-            lucky_digits: localEngineResult.luckyDigits,
-            actual_result: null,
-            actual_number: null,
-            status: localEngineResult.status,
-            reason: localEngineResult.statusReason || localEngineResult.reason,
-            strategy: localEngineResult.strategy,
-            tier: localEngineResult.tier || (localEngineResult.isSniper ? 'SNIPER' : 'STANDARD'),
-            is_sniper: localEngineResult.isSniper,
-            isSniper: localEngineResult.isSniper,
-            recommendedStake: localEngineResult.recommendedStake || (localEngineResult.isSniper ? '2U' : '1U'),
-            stake_units: localEngineResult.recommendedStake || (localEngineResult.isSniper ? '2U' : '1U'),
-            recovery_level: localEngineResult.recoveryLevel || 1,
-            recoveryLevel: localEngineResult.recoveryLevel || 1,
-          })
-
-          targetPeriodPredictionRef.current = {
-            period: currentTargetPeriod,
-            prediction: localEngineResult,
-            isAuthoritative: false
-          }
         }
 
         // Fetch authoritative backend signal from Supabase / Cloudflare Worker (Single source of truth)
-        // Strictly request once per period to eliminate any single-period network jitter
-        if (authRequestedPeriodRef.current !== currentTargetPeriod && (!targetPeriodPredictionRef.current || !targetPeriodPredictionRef.current.isAuthoritative)) {
+        if (!authInFlightRef.current && authRequestedPeriodRef.current !== currentTargetPeriod && (!targetPeriodPredictionRef.current || !targetPeriodPredictionRef.current.isAuthoritative)) {
           authRequestedPeriodRef.current = currentTargetPeriod
+          authInFlightRef.current = true
           supabaseClient.getAuthorizedPrediction(currentTargetPeriod).then(authRes => {
+            authInFlightRef.current = false
             if (authRes) {
               if (authRes.error === 'DEVICE_MISMATCH') {
                 showToast('⚠️ Session conflict: key active on another device')
+                return
               } else if (authRes.error === 'INSUFFICIENT_TOKENS' || (typeof authRes.tokensBalance === 'number' && authRes.tokensBalance <= 0)) {
                 setState(prev => ({ ...prev, tokensBalance: 0 }))
                 showToast('⚡ Token balance empty (0). Please recharge.')
+                return
+              } else if (authRes.error === 'KEY_DELETED') {
+                return
               } else if (typeof authRes.tokensBalance === 'number') {
                 const updatedBal = authRes.tokensBalance
                 setState(prev => prev.tokensBalance !== updatedBal ? { ...prev, tokensBalance: updatedBal } : prev)
@@ -472,14 +435,18 @@ export function useTerminal() {
               if (authRes.success && authRes.signal && authRes.signal.issue_number === currentTargetPeriod) {
                 const s = authRes.signal as any
                 const rawCloudPred = String(s.predicted_type || '').toUpperCase()
-                const cloudPred: 'BIG' | 'SMALL' = rawCloudPred === 'BIG' ? 'BIG' : 'SMALL'
+                if (rawCloudPred !== 'BIG' && rawCloudPred !== 'SMALL') {
+                  if (authRequestedPeriodRef.current === currentTargetPeriod) authRequestedPeriodRef.current = null
+                  return
+                }
+                const cloudPred: 'BIG' | 'SMALL' = rawCloudPred
                 const cloudConf = s.confidence || s.prediction_confidence || 54
                 const cloudStatus = (s.status as any) || (s.prediction_status as any) || 'CLEARED'
                 const cloudDigits = ensureLuckyDigits(s.lucky_digits || s.luckyDigits, cloudPred)
                 const cloudIsSniper = s.is_sniper !== undefined ? !!s.is_sniper : (s.tier === 'SNIPER')
                 const cloudRecovery = s.recovery_level || s.recoveryLevel || 1
-                const cloudTier: SignalTier = (s.tier as SignalTier) || (cloudRecovery === 3 ? 'MAX-COVER-L3' : (cloudRecovery === 2 ? 'RECOVERY-L2' : (cloudIsSniper ? 'SNIPER' : 'STANDARD')))
-                const cloudStake = s.stake_units || (cloudTier === 'MAX-COVER-L3' ? '4U' : ((cloudTier === 'RECOVERY-L2' || cloudIsSniper) ? '2U' : '1U'))
+                const cloudTier: SignalTier = (s.tier as SignalTier) || (s.stake_units === '0U' ? 'PASS' : (cloudRecovery === 3 ? 'MAX-COVER-L3' : (cloudRecovery === 2 ? 'RECOVERY-L2' : (cloudIsSniper ? 'SNIPER' : 'STANDARD'))))
+                const cloudStake = s.stake_units || (cloudTier === 'PASS' ? '0U' : (cloudTier === 'MAX-COVER-L3' ? '4U' : ((cloudTier === 'RECOVERY-L2' || cloudIsSniper) ? '2U' : '1U')))
 
                 // Update history map & universal cache with central signal
                 const entry = historyMap.get(currentTargetPeriod)
@@ -501,7 +468,6 @@ export function useTerminal() {
 
                 setState(prev => {
                   if (prev.targetPeriod !== currentTargetPeriod) return prev
-                  // Single-period stabilization: once sniper or 2U stake is detected for this period, NEVER downgrade it
                   const isSniper = cloudIsSniper || prev.prediction?.isSniper || targetPeriodPredictionRef.current?.prediction.isSniper || false
                   const recoveryLevel = cloudRecovery || prev.prediction?.recoveryLevel || 1
                   const tier: SignalTier = (cloudTier || prev.prediction?.tier || (cloudStake === '0U' ? 'PASS' : (isSniper ? 'SNIPER' : 'STANDARD'))) as SignalTier
@@ -543,12 +509,20 @@ export function useTerminal() {
                   return {
                     ...prev,
                     prediction: updatedPred,
+                    isLiveFeed: true,
                     tokensBalance: typeof authRes.tokensBalance === 'number' ? authRes.tokensBalance : supabaseClient.getTokenBalance(),
                   }
                 })
+              } else if (authRequestedPeriodRef.current === currentTargetPeriod) {
+                authRequestedPeriodRef.current = null
               }
+            } else if (authRequestedPeriodRef.current === currentTargetPeriod) {
+              authRequestedPeriodRef.current = null
             }
-          }).catch(() => {})
+          }).catch(() => {
+            authInFlightRef.current = false
+            if (authRequestedPeriodRef.current === currentTargetPeriod) authRequestedPeriodRef.current = null
+          })
         }
       }
 
@@ -603,7 +577,7 @@ export function useTerminal() {
           prev.prediction === finalPrediction &&
           prev.stats.streak === streak &&
           prev.tokensBalance === finalTokens &&
-          prev.isLiveFeed === isLive &&
+          prev.isLiveFeed === effectiveIsLive &&
           prev.isResolving === isResolvingNow &&
           prev.lastSettledPeriod === nextLastSettled
         ) {
@@ -617,7 +591,7 @@ export function useTerminal() {
           history: resolvedHistory,
           stats: { streak },
           tokensBalance: finalTokens,
-          isLiveFeed: isLive,
+          isLiveFeed: effectiveIsLive,
           isResolving: isResolvingNow,
           lastSettledPeriod: nextLastSettled,
         }

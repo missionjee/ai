@@ -23,8 +23,8 @@ export const Header = memo(function Header({
   isLiveFeed,
   isResolving,
 }: HeaderProps) {
-  const statusLabel = isResolving ? 'SYNCING' : isLiveFeed ? 'LIVE' : 'LOCAL'
   const isGreen = !isResolving && isLiveFeed
+  const statusLabel = isGreen ? 'LIVE' : 'SYNCING'
 
   const [isWhiteTheme, setIsWhiteTheme] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {

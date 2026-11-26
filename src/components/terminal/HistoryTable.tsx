@@ -18,7 +18,14 @@ function OutcomeBadge({ predicted, actual }: { predicted: string | null; actual:
   if (!predicted || !actual) {
     return <span className="outcome-pill PENDING">PENDING</span>
   }
-  const isWin = predicted.toUpperCase() === actual.toUpperCase()
+  const pred = predicted.toUpperCase()
+  if (pred === 'PASS') {
+    return <span className="outcome-pill PASS">PASS</span>
+  }
+  if (pred !== 'BIG' && pred !== 'SMALL') {
+    return <span className="outcome-pill PENDING">--</span>
+  }
+  const isWin = pred === actual.toUpperCase()
   return (
     <span className={cn('outcome-pill', isWin ? 'WIN' : 'LOSS')}>
       {isWin ? 'WIN' : 'LOSS'}
@@ -28,15 +35,11 @@ function OutcomeBadge({ predicted, actual }: { predicted: string | null; actual:
 
 function SignalBadge({ type }: { type: string | null }) {
   if (!type) return <span className="text-[#64748b] text-[11px] font-mono">--</span>
-  const isBig = type.toUpperCase() === 'BIG'
+  const upper = type.toUpperCase()
+  const variant = upper === 'BIG' ? 'BIG' : upper === 'SMALL' ? 'SMALL' : 'PASS'
   return (
-    <span
-      className={cn(
-        'table-signal-badge',
-        isBig ? 'BIG' : 'SMALL'
-      )}
-    >
-      {type.toUpperCase()}
+    <span className={cn('table-signal-badge', variant)}>
+      {upper}
     </span>
   )
 }
@@ -66,14 +69,14 @@ export const HistoryTable = memo(function HistoryTable({ history, activeFilter, 
       return resolvedList.filter(h => {
         const p = String(h.predicted_type || '').toUpperCase()
         const a = getCanonicalType(h)
-        return Boolean(p && a && p === a)
+        return (p === 'BIG' || p === 'SMALL') && Boolean(a) && p === a
       }).slice(0, 30)
     }
     if (activeFilter === 'LOSSES') {
       return resolvedList.filter(h => {
         const p = String(h.predicted_type || '').toUpperCase()
         const a = getCanonicalType(h)
-        return !p || !a || p !== a
+        return (p === 'BIG' || p === 'SMALL') && Boolean(a) && p !== a
       }).slice(0, 30)
     }
     return resolvedList.slice(0, 30)
@@ -139,7 +142,7 @@ export const HistoryTable = memo(function HistoryTable({ history, activeFilter, 
                     ? item.actual_number
                     : '-'
                 const predType = item.predicted_type ? String(item.predicted_type).toUpperCase() : null
-                const isWin = predType && actualType && predType === actualType
+                const isWin = (predType === 'BIG' || predType === 'SMALL') && actualType && predType === actualType
 
                 return (
                   <tr key={item.issue_number || idx} className={cn(isWin && 'row-win')}>
