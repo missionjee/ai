@@ -48,7 +48,8 @@ class SupabaseService {
             consume: true,
             verifyDevice: true,
             getAuthorized: true,
-            recentSettled: true
+            recentSettled: true,
+            tableRead: true
         };
     }
 
@@ -105,6 +106,54 @@ class SupabaseService {
         const deviceName = (typeof navigator !== "undefined" && navigator.userAgent && navigator.userAgent.includes("Mobile")) ? "Mobile Device" : "Workstation";
 
         try {
+            const rpcRes = await fetch(`${SUPABASE_CONFIG.API_URL}/rest/v1/rpc/auth_license_device`, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "apikey": SUPABASE_CONFIG.ANON_KEY,
+                    "Authorization": `Bearer ${SUPABASE_CONFIG.ANON_KEY}`
+                },
+                body: JSON.stringify({
+                    p_license_key: cleanKey,
+                    p_device_id: deviceId,
+                    p_device_name: deviceName
+                })
+            });
+
+            if (rpcRes.ok) {
+                const data = await rpcRes.json();
+                if (!data || !data.success) {
+                    return {
+                        success: false,
+                        code: data?.code || "AUTH_FAILED",
+                        message: data?.message || "Invalid license key. Please check and retry."
+                    };
+                }
+                const tokenBalance = parseInt(data.tokens_balance, 10);
+                if (isNaN(tokenBalance) || tokenBalance <= 0) {
+                    return {
+                        success: false,
+                        code: "KEY_ENDED",
+                        message: "This key has ended: 0 tokens remaining. Please recharge."
+                    };
+                }
+                const session = {
+                    key: cleanKey,
+                    tokens_balance: tokenBalance,
+                    deviceId: deviceId,
+                    status: data.status || "active",
+                    syncedWithCloud: true,
+                    loginTime: new Date().toISOString()
+                };
+                safeStorage.setItem(SUPABASE_CONFIG.STORAGE_SESSION_KEY, JSON.stringify(session));
+                this._setTokenBalance(tokenBalance);
+                return { success: true, session };
+            }
+
+            if (rpcRes.status !== 404) {
+                return { success: false, message: `Authentication server responded with error ${rpcRes.status}.` };
+            }
+
             const res = await fetch(`${SUPABASE_CONFIG.API_URL}/rest/v1/user_profiles?license_key=eq.${encodeURIComponent(cleanKey)}`, {
                 method: "GET",
                 headers: {
@@ -400,38 +449,41 @@ class SupabaseService {
         const collected = [];
 
         try {
-            let blocked = false;
-            const firstLimit = Math.min(pageSize, target);
-            const firstRes = await fetch(
-                `${SUPABASE_CONFIG.API_URL}/rest/v1/global_signals?issue_number=like.20*&order=issue_number.desc&limit=${firstLimit}&offset=0`,
-                { headers }
-            );
-            if (firstRes.status === 401 || firstRes.status === 403) {
-                blocked = true;
-            } else if (firstRes.ok) {
-                const firstRows = await firstRes.json();
-                if (Array.isArray(firstRows) && firstRows.length > 0) {
-                    for (const r of firstRows) {
-                        if (r.issue_number && String(r.issue_number).startsWith("20")) collected.push(r);
-                    }
-                    if (firstRows.length === firstLimit && target > pageSize) {
-                        const offsets = [];
-                        for (let offset = pageSize; offset < target; offset += pageSize) offsets.push(offset);
-                        const pageResults = await Promise.all(
-                            offsets.map(async offset => {
-                                const batchLimit = Math.min(pageSize, target - offset);
-                                const res = await fetch(
-                                    `${SUPABASE_CONFIG.API_URL}/rest/v1/global_signals?issue_number=like.20*&order=issue_number.desc&limit=${batchLimit}&offset=${offset}`,
-                                    { headers }
-                                );
-                                if (!res.ok) return [];
-                                const rows = await res.json();
-                                return Array.isArray(rows) ? rows : [];
-                            })
-                        );
-                        for (const rows of pageResults) {
-                            for (const r of rows) {
-                                if (r.issue_number && String(r.issue_number).startsWith("20")) collected.push(r);
+            let blocked = !this._rpcSupport.tableRead;
+            if (this._rpcSupport.tableRead) {
+                const firstLimit = Math.min(pageSize, target);
+                const firstRes = await fetch(
+                    `${SUPABASE_CONFIG.API_URL}/rest/v1/global_signals?issue_number=like.20*&order=issue_number.desc&limit=${firstLimit}&offset=0`,
+                    { headers }
+                );
+                if (firstRes.status === 401 || firstRes.status === 403) {
+                    this._rpcSupport.tableRead = false;
+                    blocked = true;
+                } else if (firstRes.ok) {
+                    const firstRows = await firstRes.json();
+                    if (Array.isArray(firstRows) && firstRows.length > 0) {
+                        for (const r of firstRows) {
+                            if (r.issue_number && String(r.issue_number).startsWith("20")) collected.push(r);
+                        }
+                        if (firstRows.length === firstLimit && target > pageSize) {
+                            const offsets = [];
+                            for (let offset = pageSize; offset < target; offset += pageSize) offsets.push(offset);
+                            const pageResults = await Promise.all(
+                                offsets.map(async offset => {
+                                    const batchLimit = Math.min(pageSize, target - offset);
+                                    const res = await fetch(
+                                        `${SUPABASE_CONFIG.API_URL}/rest/v1/global_signals?issue_number=like.20*&order=issue_number.desc&limit=${batchLimit}&offset=${offset}`,
+                                        { headers }
+                                    );
+                                    if (!res.ok) return [];
+                                    const rows = await res.json();
+                                    return Array.isArray(rows) ? rows : [];
+                                })
+                            );
+                            for (const rows of pageResults) {
+                                for (const r of rows) {
+                                    if (r.issue_number && String(r.issue_number).startsWith("20")) collected.push(r);
+                                }
                             }
                         }
                     }

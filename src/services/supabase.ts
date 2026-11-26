@@ -52,6 +52,8 @@ class SupabaseService {
     verifyDevice: true,
     getAuthorized: true,
     recentSettled: true,
+    tableRead: true,
+    tableSettle: true,
   }
   private _settledIssuesCache = new Set<string>()
 
@@ -131,8 +133,57 @@ class SupabaseService {
         }
       )
 
+      if (res.status === 404) {
+        const tableRes = await fetch(
+          `${SUPABASE_CONFIG.API_URL}/rest/v1/user_profiles?license_key=eq.${encodeURIComponent(cleanKey)}`,
+          { method: 'GET', headers: this._headers }
+        )
+        if (!tableRes.ok) {
+          return { success: false, message: `Authentication server error ${tableRes.status}.` }
+        }
+        const rows = await tableRes.json()
+        if (!Array.isArray(rows) || rows.length === 0) {
+          return { success: false, code: 'KEY_NOT_FOUND', message: 'Invalid license key. Please check and retry.' }
+        }
+        const user = rows[0]
+        if (user.status === 'revoked' || user.status === 'deleted') {
+          return { success: false, code: 'KEY_REVOKED', message: 'This license key has been revoked by administration.' }
+        }
+        if (user.expires_at && new Date(user.expires_at).getTime() < Date.now()) {
+          return { success: false, code: 'KEY_EXPIRED', message: 'This license key has expired.' }
+        }
+        const tokenBalance = parseInt(user.tokens_balance, 10)
+        if (isNaN(tokenBalance) || tokenBalance <= 0 || user.status === 'ended') {
+          return { success: false, code: 'KEY_ENDED', message: 'This key has ended: 0 tokens remaining. Please recharge.' }
+        }
+        if (user.active_device_id && user.active_device_id !== this.deviceId) {
+          return { success: false, code: 'DEVICE_LOCKED', message: 'This license key is already locked to another device. Ask an administrator to reset the device lock.' }
+        }
+        await fetch(`${SUPABASE_CONFIG.API_URL}/rest/v1/user_profiles?license_key=eq.${encodeURIComponent(cleanKey)}`, {
+          method: 'PATCH',
+          headers: this._headers,
+          body: JSON.stringify({
+            active_device_id: this.deviceId,
+            device_name: deviceName,
+            status: 'active',
+            last_login_at: new Date().toISOString(),
+            last_active_at: new Date().toISOString()
+          })
+        })
+        const session: UserSession = {
+          key: cleanKey,
+          tokens_balance: tokenBalance,
+          deviceId: this.deviceId,
+          status: user.status || 'active',
+          syncedWithCloud: true,
+          loginTime: new Date().toISOString()
+        }
+        safeStorage.setItem(SUPABASE_CONFIG.STORAGE_SESSION_KEY, JSON.stringify(session))
+        this._setTokenBalance(tokenBalance)
+        return { success: true, session }
+      }
+
       if (!res.ok) {
-        // Fallback check if RPC endpoint is unreachable
         return { success: false, message: `Authentication server error ${res.status}.` }
       }
 
@@ -500,7 +551,7 @@ class SupabaseService {
    * Settle past resolved draw outcomes in Supabase global_signals
    */
   async settlePastDrawsInSupabase(draws: Array<{ issue_number: string; actual_number?: number | null; actual_result?: string | null; result_type?: string | null }>): Promise<void> {
-    if (!Array.isArray(draws) || draws.length === 0) return
+    if (!this._rpcSupport.tableSettle || !Array.isArray(draws) || draws.length === 0) return
 
     const patchPromises: Array<Promise<any>> = []
     for (const draw of draws.slice(0, 8)) {
@@ -523,6 +574,12 @@ class SupabaseService {
             actual_result: resType,
             actual_number: num
           })
+        }).then(res => {
+          if (res.status === 401 || res.status === 403) {
+            this._rpcSupport.tableSettle = false
+          } else if (!res.ok) {
+            this._settledIssuesCache.delete(issue)
+          }
         }).catch(() => {
           this._settledIssuesCache.delete(issue)
         })
@@ -600,40 +657,44 @@ class SupabaseService {
     const collected: GlobalSignal[] = []
 
     try {
-      let blocked = false
-      const firstLimit = Math.min(pageSize, target)
-      const firstRes = await fetch(
-        `${SUPABASE_CONFIG.API_URL}/rest/v1/global_signals?issue_number=like.20*&order=issue_number.desc&limit=${firstLimit}&offset=0`,
-        { headers: this._headers }
-      )
-      if (firstRes.status === 401 || firstRes.status === 403) {
-        blocked = true
-      } else if (firstRes.ok) {
-        const firstRows = await firstRes.json()
-        if (Array.isArray(firstRows) && firstRows.length > 0) {
-          for (const r of firstRows) {
-            if (r.issue_number && String(r.issue_number).startsWith('20')) collected.push(r as GlobalSignal)
-          }
-          if (firstRows.length === firstLimit && target > pageSize) {
-            const pageOffsets: number[] = []
-            for (let offset = pageSize; offset < target; offset += pageSize) {
-              pageOffsets.push(offset)
+      let blocked = !this._rpcSupport.tableRead
+
+      if (this._rpcSupport.tableRead) {
+        const firstLimit = Math.min(pageSize, target)
+        const firstRes = await fetch(
+          `${SUPABASE_CONFIG.API_URL}/rest/v1/global_signals?issue_number=like.20*&order=issue_number.desc&limit=${firstLimit}&offset=0`,
+          { headers: this._headers }
+        )
+        if (firstRes.status === 401 || firstRes.status === 403) {
+          this._rpcSupport.tableRead = false
+          blocked = true
+        } else if (firstRes.ok) {
+          const firstRows = await firstRes.json()
+          if (Array.isArray(firstRows) && firstRows.length > 0) {
+            for (const r of firstRows) {
+              if (r.issue_number && String(r.issue_number).startsWith('20')) collected.push(r as GlobalSignal)
             }
-            const pageResults = await Promise.all(
-              pageOffsets.map(async offset => {
-                const batchLimit = Math.min(pageSize, target - offset)
-                const res = await fetch(
-                  `${SUPABASE_CONFIG.API_URL}/rest/v1/global_signals?issue_number=like.20*&order=issue_number.desc&limit=${batchLimit}&offset=${offset}`,
-                  { headers: this._headers }
-                )
-                if (!res.ok) return []
-                const rows = await res.json()
-                return Array.isArray(rows) ? rows : []
-              })
-            )
-            for (const rows of pageResults) {
-              for (const r of rows) {
-                if (r.issue_number && String(r.issue_number).startsWith('20')) collected.push(r as GlobalSignal)
+            if (firstRows.length === firstLimit && target > pageSize) {
+              const pageOffsets: number[] = []
+              for (let offset = pageSize; offset < target; offset += pageSize) {
+                pageOffsets.push(offset)
+              }
+              const pageResults = await Promise.all(
+                pageOffsets.map(async offset => {
+                  const batchLimit = Math.min(pageSize, target - offset)
+                  const res = await fetch(
+                    `${SUPABASE_CONFIG.API_URL}/rest/v1/global_signals?issue_number=like.20*&order=issue_number.desc&limit=${batchLimit}&offset=${offset}`,
+                    { headers: this._headers }
+                  )
+                  if (!res.ok) return []
+                  const rows = await res.json()
+                  return Array.isArray(rows) ? rows : []
+                })
+              )
+              for (const rows of pageResults) {
+                for (const r of rows) {
+                  if (r.issue_number && String(r.issue_number).startsWith('20')) collected.push(r as GlobalSignal)
+                }
               }
             }
           }
