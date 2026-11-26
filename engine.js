@@ -1852,16 +1852,13 @@ export class PredictionEngine {
         const rawLogisticP = 1.0 / (1.0 + Math.exp(-Math.max(-6.0, Math.min(6.0, zFinal))));
         let pFusedBig = 1.0 / (1.0 + Math.exp(-Math.max(-6.0, Math.min(6.0, v1PlattA * (rawLogisticP - 0.50) * 4.0))));
 
-        // Adaptive noise & closed-loop drift shrinkage (zero BIG/SMALL bias)
+        // Adaptive non-compounding noise & closed-loop drift shrinkage (zero BIG/SMALL bias)
         const driftModeActive = Boolean(telemetryState && telemetryState.driftMode);
-        if (regimeCheck.isWhiteNoise) {
-            pFusedBig = 0.50 + (pFusedBig - 0.50) * 0.62;
-        } else if (shannonEntropy > 0.90) {
-            pFusedBig = 0.50 + (pFusedBig - 0.50) * 0.80;
-        }
-        if (recentCausalBrier > 0.256 || driftModeActive) {
-            pFusedBig = 0.50 + (pFusedBig - 0.50) * 0.78;
-        }
+        let calibShrink = 1.0;
+        if (regimeCheck.isWhiteNoise) calibShrink = Math.min(calibShrink, 0.82);
+        else if (shannonEntropy > 0.92) calibShrink = Math.min(calibShrink, 0.90);
+        if (recentCausalBrier > 0.258 || driftModeActive) calibShrink = Math.min(calibShrink, 0.85);
+        pFusedBig = 0.50 + (pFusedBig - 0.50) * calibShrink;
         pFusedBig = Math.max(0.02, Math.min(0.98, pFusedBig));
         this.plattA = v1PlattA;
         this.plattB = 0.00;
@@ -1906,11 +1903,11 @@ export class PredictionEngine {
         const conformalDecision = this.conformalGator.evaluateSignal(dominantProb, shannonEntropy, regimeCheck.hurstH, regimeEntropyThreshold);
 
         const margin = dominantProb - 0.50;
-        const effectiveEdge = margin - 0.12 * seLogit;
-        const driftExtra = driftModeActive ? 0.012 : 0.0;
-        const noiseMargin = 0.048 + driftExtra;
-        const strictMargin = 0.022 + driftExtra;
-        const sniperMargin = 0.068 + driftExtra;
+        const effectiveEdge = margin - 0.10 * seLogit;
+        const driftExtra = driftModeActive ? 0.008 : 0.0;
+        const noiseMargin = 0.022 + driftExtra;
+        const strictMargin = 0.013 + driftExtra;
+        const sniperMargin = 0.042 + driftExtra;
 
         const isPassGate = (regimeCheck.isWhiteNoise && effectiveEdge < noiseMargin) || (effectiveEdge < strictMargin);
         const isSniper = !isPassGate && !regimeCheck.isWhiteNoise && curStreak < 4 && decisionConsecutiveMisses <= 1 && effectiveEdge >= sniperMargin;

@@ -1863,14 +1863,11 @@ export class PredictionEngine {
         let pFusedBig = 1.0 / (1.0 + Math.exp(-Math.max(-6.0, Math.min(6.0, v1PlattA * (rawLogisticP - 0.50) * 4.0))));
 
         const driftModeActive = Boolean(telemetryState && telemetryState.driftMode);
-        if (regimeCheck.isWhiteNoise) {
-            pFusedBig = 0.50 + (pFusedBig - 0.50) * 0.62;
-        } else if (shannonEntropy > 0.90) {
-            pFusedBig = 0.50 + (pFusedBig - 0.50) * 0.80;
-        }
-        if (recentCausalBrier > 0.256 || driftModeActive) {
-            pFusedBig = 0.50 + (pFusedBig - 0.50) * 0.78;
-        }
+        let calibShrink = 1.0;
+        if (regimeCheck.isWhiteNoise) calibShrink = Math.min(calibShrink, 0.82);
+        else if (shannonEntropy > 0.92) calibShrink = Math.min(calibShrink, 0.90);
+        if (recentCausalBrier > 0.258 || driftModeActive) calibShrink = Math.min(calibShrink, 0.85);
+        pFusedBig = 0.50 + (pFusedBig - 0.50) * calibShrink;
         pFusedBig = Math.max(0.02, Math.min(0.98, pFusedBig));
         this.plattA = v1PlattA;
         this.plattB = 0.00;
@@ -1914,11 +1911,11 @@ export class PredictionEngine {
         const conformalDecision = this.conformalGator.evaluateSignal(dominantProb, shannonEntropy, regimeCheck.hurstH, regimeEntropyThreshold);
 
         const margin = dominantProb - 0.50;
-        const effectiveEdge = margin - 0.12 * seLogit;
-        const driftExtra = driftModeActive ? 0.012 : 0.0;
-        const noiseMargin = 0.048 + driftExtra;
-        const strictMargin = 0.022 + driftExtra;
-        const sniperMargin = 0.068 + driftExtra;
+        const effectiveEdge = margin - 0.10 * seLogit;
+        const driftExtra = driftModeActive ? 0.008 : 0.0;
+        const noiseMargin = 0.022 + driftExtra;
+        const strictMargin = 0.013 + driftExtra;
+        const sniperMargin = 0.042 + driftExtra;
 
         const isPassGate = (regimeCheck.isWhiteNoise && effectiveEdge < noiseMargin) || (effectiveEdge < strictMargin);
         const isSniper = !isPassGate && !regimeCheck.isWhiteNoise && curStreak < 4 && decisionConsecutiveMisses <= 1 && effectiveEdge >= sniperMargin;
@@ -2227,7 +2224,7 @@ async function fetchEngineTelemetry(auth) {
 async function fetchRecentSettledPerformance(auth) {
     try {
         const res = await fetch(
-            `${auth.url}/rest/v1/global_signals?issue_number=like.20*&actual_number=not.is.null&select=issue_number,predicted_type,actual_result,actual_number,stake_units,calibrated_p,big_prob,active_submodels,outcome_win&order=issue_number.desc&limit=60`,
+            `${auth.url}/rest/v1/global_signals?issue_number=like.20*&actual_number=not.is.null&select=issue_number,predicted_type,actual_result,actual_number,stake_units,calibrated_p,big_prob,active_submodels,outcome_win,engine_version&order=issue_number.desc&limit=60`,
             { headers: sbHeaders(auth) }
         );
         if (res.ok) {
@@ -2244,12 +2241,15 @@ function deriveTelemetryAndDrift(telemetryRow, recentSettledRows, auth) {
         : {};
     const prevEvalIssue = telemetryRow?.last_evaluated_issue ? String(telemetryRow.last_evaluated_issue) : "";
 
+    const v1Rows = (recentSettledRows || []).filter(r => r && r.engine_version === "v1");
+    const evalRows = v1Rows.length >= 12 ? v1Rows : (recentSettledRows || []);
+
     let activeWins = 0, activeTotal = 0, brierSum = 0, brierN = 0, passWins = 0, passTotal = 0;
-    let consecutiveActiveLosses = 0, streakBroken = false;
+    let consecutiveActiveLosses = 0, streakBroken = false, roundsSinceLastActive = 0;
     let newestEvalIssue = prevEvalIssue;
 
     // Rows are desc by issue_number
-    for (const r of (recentSettledRows || [])) {
+    for (const r of evalRows) {
         const actRes = (r.actual_result || (r.actual_number >= 5 ? "big" : "small") || "").toUpperCase();
         const pred = (r.predicted_type || "").toUpperCase();
         if (pred !== "BIG" && pred !== "SMALL") continue;
@@ -2257,6 +2257,7 @@ function deriveTelemetryAndDrift(telemetryRow, recentSettledRows, auth) {
         const stake = r.stake_units || "1U";
 
         if (stake === "0U") {
+            if (activeTotal === 0) roundsSinceLastActive++;
             if (passTotal < 30) {
                 passTotal++;
                 if (win) passWins++;
@@ -2311,7 +2312,9 @@ function deriveTelemetryAndDrift(telemetryRow, recentSettledRows, auth) {
     const activeWinRate = activeTotal > 0 ? activeWins / activeTotal : 0.50;
     const brierEma = brierN > 0 ? brierSum / brierN : 0.25;
     const cusumDrift = activeTotal >= 12 ? Math.max(0, (0.50 - activeWinRate) * activeTotal) : 0;
-    const driftMode = (activeTotal >= 15 && activeWinRate < 0.48) || (brierN >= 15 && brierEma > 0.254) || consecutiveActiveLosses >= 3;
+    // Cooldown expires cleanly after 3 PASS rounds so a streak loss never permanently locks PASS mode
+    const effectiveConsecLosses = roundsSinceLastActive >= 3 ? 0 : consecutiveActiveLosses;
+    const driftMode = (activeTotal >= 15 && activeWinRate < 0.47) || (brierN >= 25 && brierEma > 0.258) || effectiveConsecLosses >= 3;
 
     const rollingMetrics = {
         activeWins30: activeWins,
@@ -2321,10 +2324,12 @@ function deriveTelemetryAndDrift(telemetryRow, recentSettledRows, auth) {
         passTotal30: passTotal,
         brierEma: parseFloat(brierEma.toFixed(4)),
         cusumDrift: parseFloat(cusumDrift.toFixed(3)),
-        consecutiveActiveLosses,
+        consecutiveActiveLosses: effectiveConsecLosses,
+        roundsSinceLastActive,
         driftMode
     };
 
+    const prevDrift = Boolean(telemetryRow?.rolling_metrics?.driftMode);
     return {
         telemetryState: {
             submodelState: baseSub,
@@ -2332,7 +2337,7 @@ function deriveTelemetryAndDrift(telemetryRow, recentSettledRows, auth) {
             activeWinRate,
             brierEma
         },
-        shouldPersist: Boolean(auth && auth.usingServiceKey && (ascUnprocessed.length > 0 || Number(telemetryRow?.rolling_metrics?.activeTotal30 || 0) !== activeTotal)),
+        shouldPersist: Boolean(auth && auth.usingServiceKey && (ascUnprocessed.length > 0 || prevDrift !== driftMode || Number(telemetryRow?.rolling_metrics?.activeTotal30 || 0) !== activeTotal)),
         persistPayload: {
             submodel_state: baseSub,
             rolling_metrics: rollingMetrics,
@@ -3019,9 +3024,9 @@ async function executeSyncCycle(requestedPeriod = null, env = null, triggerSourc
                 const betAgeMins = periodGapMinutes(nextPeriod, String(lastBet.issue_number));
 
                 if (wasL2Bet) {
-                    // Never stay in L2 consecutively: whether L2 won, lost, or is still unsettled -> reset to L1!
+                    // Never stay in L2 consecutively: reset to L1 and only apply stop-loss reset immediately after loss
                     recoveryLevel = 1;
-                    if (actualRes && actualRes !== predRes) isStopLossReset = true;
+                    if (actualRes && actualRes !== predRes && betAgeMins <= 2) isStopLossReset = true;
                 } else if (actualRes && predRes && actualRes !== predRes && betAgeMins <= 4) {
                     recoveryLevel = 2;
                 }
