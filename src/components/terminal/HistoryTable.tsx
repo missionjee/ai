@@ -47,7 +47,7 @@ function SignalBadge({ type, isPass }: { type: string | null; isPass?: boolean }
   const variant = isPass ? 'PASS' : (upper === 'BIG' ? 'BIG' : upper === 'SMALL' ? 'SMALL' : 'PASS')
   return (
     <span className={cn('table-signal-badge', variant)}>
-      {isPass && upper !== 'PASS' ? `${upper} · 0U` : upper}
+      {upper}
     </span>
   )
 }

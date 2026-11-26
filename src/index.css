@@ -1038,13 +1038,9 @@
   }
 
   .table-signal-badge.BIG {
-    color: var(--crimson-signal);
-    text-shadow: 0 0 10px rgba(251, 113, 133, 0.4);
   }
 
   .table-signal-badge.SMALL {
-    color: var(--cobalt-signal);
-    text-shadow: 0 0 10px rgba(56, 189, 248, 0.4);
   }
 
   .table-signal-badge.PASS {
