@@ -3,6 +3,7 @@
  * and authentic quantum styling matching demo.html.
  */
 
+import { memo, useMemo } from 'react'
 import { cn } from '@/lib/utils'
 import { PeriodHelper } from '@/engine/periodHelper'
 import type { FilterType, HistoryEntry } from '@/types'
@@ -40,45 +41,43 @@ function SignalBadge({ type }: { type: string | null }) {
   )
 }
 
-export function HistoryTable({ history, activeFilter, onFilterChange }: HistoryTableProps) {
-  // Helper: Canonicalize actual type strictly from actual_number (0-4: SMALL, 5-9: BIG)
-  const getCanonicalType = (item: HistoryEntry): 'BIG' | 'SMALL' | '' => {
-    if (item.actual_number !== null && item.actual_number !== undefined && !isNaN(Number(item.actual_number))) {
-      return Number(item.actual_number) >= 5 ? 'BIG' : 'SMALL'
-    }
-    if (item.actual_result) {
-      const u = String(item.actual_result).trim().toUpperCase()
-      if (u === 'BIG' || u === 'SMALL') return u
-    }
-    return ''
+// Helper: Canonicalize actual type strictly from actual_number (0-4: SMALL, 5-9: BIG)
+function getCanonicalType(item: HistoryEntry): 'BIG' | 'SMALL' | '' {
+  if (item.actual_number !== null && item.actual_number !== undefined && !isNaN(Number(item.actual_number))) {
+    return Number(item.actual_number) >= 5 ? 'BIG' : 'SMALL'
   }
+  if (item.actual_result) {
+    const u = String(item.actual_result).trim().toUpperCase()
+    if (u === 'BIG' || u === 'SMALL') return u
+  }
+  return ''
+}
 
+export const HistoryTable = memo(function HistoryTable({ history, activeFilter, onFilterChange }: HistoryTableProps) {
   // Strictly completed draws only (must have settled number or result)
-  const resolvedList = history.filter(h => {
+  const resolvedList = useMemo(() => history.filter(h => {
     const hasNum = h.actual_number !== null && h.actual_number !== undefined
     const hasRes = h.actual_result !== null && h.actual_result !== undefined && String(h.actual_result).toLowerCase() !== 'waiting'
     return hasNum || hasRes
-  })
-  
-  let items = resolvedList.slice(0, 30)
+  }), [history])
 
-  if (activeFilter === 'WINS') {
-    items = resolvedList.filter(
-      h => {
+  const items = useMemo(() => {
+    if (activeFilter === 'WINS') {
+      return resolvedList.filter(h => {
         const p = String(h.predicted_type || '').toUpperCase()
         const a = getCanonicalType(h)
-        return p && a && p === a
-      }
-    ).slice(0, 30)
-  } else if (activeFilter === 'LOSSES') {
-    items = resolvedList.filter(
-      h => {
+        return Boolean(p && a && p === a)
+      }).slice(0, 30)
+    }
+    if (activeFilter === 'LOSSES') {
+      return resolvedList.filter(h => {
         const p = String(h.predicted_type || '').toUpperCase()
         const a = getCanonicalType(h)
         return !p || !a || p !== a
-      }
-    ).slice(0, 30)
-  }
+      }).slice(0, 30)
+    }
+    return resolvedList.slice(0, 30)
+  }, [resolvedList, activeFilter])
 
 
   const emptyMsg =
@@ -183,5 +182,5 @@ export function HistoryTable({ history, activeFilter, onFilterChange }: HistoryT
       </div>
     </section>
   )
-}
+})
 

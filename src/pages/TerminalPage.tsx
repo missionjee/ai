@@ -3,10 +3,9 @@
  * Replaces d.html + terminal.js — React + TypeScript + Tailwind
  */
 
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { cn } from '@/lib/utils'
 import { useTerminal } from '@/hooks/useTerminal'
-import { useCountdown } from '@/hooks/useCountdown'
 import { PeriodHelper } from '@/engine/periodHelper'
 import { Header } from '@/components/terminal/Header'
 import { MetricsRow } from '@/components/terminal/MetricsRow'
@@ -30,10 +29,10 @@ export function TerminalPage() {
     logout,
   } = useTerminal()
 
-  const { formatted: countdownFormatted, isUrgent } = useCountdown()
-
   const { prediction, tokensBalance, history, stats, isLiveFeed, isResolving, targetPeriod, activeFilter } = state
   const periodLabel = PeriodHelper.formatLast4(targetPeriod)
+  const openTokenModal = useCallback(() => setIsTokenModalOpen(true), [])
+  const closeTokenModal = useCallback(() => setIsTokenModalOpen(false), [])
 
   const glowClass = !tokensBalance || tokensBalance <= 0
     ? 'glow-LOCKED'
@@ -63,7 +62,7 @@ export function TerminalPage() {
           tokensBalance={tokensBalance}
           streak={stats.streak}
           prediction={prediction}
-          onClickTokens={() => setIsTokenModalOpen(true)}
+          onClickTokens={openTokenModal}
         />
 
         {/* Prediction Hero */}
@@ -71,10 +70,8 @@ export function TerminalPage() {
           prediction={prediction}
           tokensBalance={tokensBalance}
           periodLabel={periodLabel}
-          countdown={countdownFormatted}
-          isUrgent={isUrgent}
           onCopy={copySignal}
-          onUnlockTokens={() => setIsTokenModalOpen(true)}
+          onUnlockTokens={openTokenModal}
         />
 
         {/* Draw History */}
@@ -109,7 +106,7 @@ export function TerminalPage() {
       <TokenModal
         isOpen={isTokenModalOpen}
         tokensBalance={tokensBalance}
-        onClose={() => setIsTokenModalOpen(false)}
+        onClose={closeTokenModal}
         onRedeemed={manualSync}
       />
 

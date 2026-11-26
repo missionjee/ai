@@ -8,10 +8,18 @@
 --   anonymous REST writes are revoked below.
 -- ==============================================================================
 
--- 1. Partial index for fast settled-only WinGo hydration (excludes unrelated keys like drona_*)
+-- 1. Partial indexes for fast WinGo hydration, recovery lookups, and unsettled sweeps (excludes unrelated keys like drona_*)
 create index if not exists idx_global_signals_settled_wingo
     on public.global_signals (issue_number desc)
     where actual_number is not null and issue_number like '20%';
+
+create index if not exists idx_global_signals_active_bets_wingo
+    on public.global_signals (issue_number desc)
+    where issue_number like '20%' and stake_units <> '0U' and predicted_type is not null;
+
+create index if not exists idx_global_signals_unsettled_wingo
+    on public.global_signals (issue_number desc)
+    where issue_number like '20%' and actual_number is null;
 
 -- 2. Fix FIFO Pruning Trigger: strictly scope to WinGo 20* rows so third-party rows
 --    (e.g., drona_*) are never deleted or counted against the 5,000-round ring buffer.

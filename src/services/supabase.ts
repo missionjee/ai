@@ -47,6 +47,13 @@ export const SUPABASE_CONFIG = {
 
 class SupabaseService {
   deviceId: string
+  private _rpcSupport = {
+    consume: true,
+    verifyDevice: true,
+    getAuthorized: true,
+    recentSettled: true,
+  }
+  private _settledIssuesCache = new Set<string>()
 
   constructor() {
     this.deviceId = this._getOrCreateDeviceId()
@@ -175,6 +182,12 @@ class SupabaseService {
     const ledgerKey = `hiroto_deducted_${periodNumber}`
     const alreadyDeductedLocally = !!safeStorage.getItem(ledgerKey)
 
+    if (!this._rpcSupport.consume) {
+      return alreadyDeductedLocally
+        ? { success: true, remainingTokens: currentTokens, deducted: 0 }
+        : { success: false, error: 'RPC_UNAVAILABLE', remainingTokens: currentTokens, deducted: 0 }
+    }
+
     try {
       const res = await fetch(`${SUPABASE_CONFIG.API_URL}/rest/v1/rpc/consume_prediction_token`, {
         method: 'POST',
@@ -187,7 +200,9 @@ class SupabaseService {
         })
       })
 
-      if (res.ok) {
+      if (res.status === 404) {
+        this._rpcSupport.consume = false
+      } else if (res.ok) {
         const data = await res.json()
         if (data?.success) {
           safeStorage.setItem(ledgerKey, '1')
@@ -222,33 +237,40 @@ class SupabaseService {
     if (!session?.key) return { valid: false }
 
     try {
-      const rpcRes = await fetch(`${SUPABASE_CONFIG.API_URL}/rest/v1/rpc/verify_single_device`, {
-        method: 'POST',
-        headers: this._headers,
-        body: JSON.stringify({
-          p_license_key: session.key,
-          p_device_id: this.deviceId,
-        })
-      })
+      let needsFallback = !this._rpcSupport.verifyDevice
 
-      if (rpcRes.ok) {
-        const data = await rpcRes.json()
-        if (data?.valid) {
-          if (typeof data.tokens_balance === 'number') this._setTokenBalance(data.tokens_balance)
-          return { valid: true }
-        }
-        if (data?.reason === 'DEVICE_MISMATCH') {
-          this.logoutDueToDeviceConflict()
-          return { valid: false, reason: 'DEVICE_MISMATCH' }
-        }
-        if (['KEY_NOT_FOUND', 'INACTIVE'].includes(data?.reason)) {
-          this.logout()
-          return { valid: false, reason: data.reason }
+      if (this._rpcSupport.verifyDevice) {
+        const rpcRes = await fetch(`${SUPABASE_CONFIG.API_URL}/rest/v1/rpc/verify_single_device`, {
+          method: 'POST',
+          headers: this._headers,
+          body: JSON.stringify({
+            p_license_key: session.key,
+            p_device_id: this.deviceId,
+          })
+        })
+
+        if (rpcRes.ok) {
+          const data = await rpcRes.json()
+          if (data?.valid) {
+            if (typeof data.tokens_balance === 'number') this._setTokenBalance(data.tokens_balance)
+            return { valid: true }
+          }
+          if (data?.reason === 'DEVICE_MISMATCH') {
+            this.logoutDueToDeviceConflict()
+            return { valid: false, reason: 'DEVICE_MISMATCH' }
+          }
+          if (['KEY_NOT_FOUND', 'INACTIVE'].includes(data?.reason)) {
+            this.logout()
+            return { valid: false, reason: data.reason }
+          }
+        } else if (rpcRes.status === 404) {
+          this._rpcSupport.verifyDevice = false
+          needsFallback = true
         }
       }
 
       // Legacy table fallback if RPC not deployed yet
-      if (rpcRes.status === 404) {
+      if (needsFallback) {
         const res = await fetch(
           `${SUPABASE_CONFIG.API_URL}/rest/v1/user_profiles?license_key=eq.${encodeURIComponent(session.key)}&select=active_device_id,tokens_balance,status`,
           { method: 'GET', headers: this._headers }
@@ -353,58 +375,62 @@ class SupabaseService {
     }
 
     // 1. Primary path: atomic Postgres SECURITY DEFINER RPC
-    try {
-      const callRpc = async () => fetch(`${SUPABASE_CONFIG.API_URL}/rest/v1/rpc/get_authorized_prediction`, {
-        method: 'POST',
-        headers: this._headers,
-        body: JSON.stringify({
-          p_license_key: session.key,
-          p_device_id: this.deviceId,
-          p_period: String(periodNumber)
+    if (this._rpcSupport.getAuthorized) {
+      try {
+        const callRpc = async () => fetch(`${SUPABASE_CONFIG.API_URL}/rest/v1/rpc/get_authorized_prediction`, {
+          method: 'POST',
+          headers: this._headers,
+          body: JSON.stringify({
+            p_license_key: session.key,
+            p_device_id: this.deviceId,
+            p_period: String(periodNumber)
+          })
         })
-      })
 
-      let rpcRes = await callRpc()
-      if (rpcRes.ok) {
-        let data = await rpcRes.json()
-        if (typeof data?.tokens_balance === 'number') this._setTokenBalance(data.tokens_balance)
+        let rpcRes = await callRpc()
+        if (rpcRes.status === 404) {
+          this._rpcSupport.getAuthorized = false
+        } else if (rpcRes.ok) {
+          let data = await rpcRes.json()
+          if (typeof data?.tokens_balance === 'number') this._setTokenBalance(data.tokens_balance)
 
-        if (!data?.success) {
-          if (data?.error === 'DEVICE_MISMATCH') {
-            this.logoutDueToDeviceConflict()
-            return { success: false, error: 'DEVICE_MISMATCH' }
+          if (!data?.success) {
+            if (data?.error === 'DEVICE_MISMATCH') {
+              this.logoutDueToDeviceConflict()
+              return { success: false, error: 'DEVICE_MISMATCH' }
+            }
+            if (data?.error === 'INSUFFICIENT_TOKENS') {
+              this._setTokenBalance(0)
+              return { success: false, error: 'INSUFFICIENT_TOKENS', tokensBalance: 0 }
+            }
+            if (['INVALID_LICENSE', 'KEY_NOT_FOUND'].includes(data?.error)) {
+              this.logout()
+              return { success: false, error: 'KEY_DELETED' }
+            }
           }
-          if (data?.error === 'INSUFFICIENT_TOKENS') {
-            this._setTokenBalance(0)
-            return { success: false, error: 'INSUFFICIENT_TOKENS', tokensBalance: 0 }
+
+          // If SYNCING, ask Edge Worker to compute & store central signal, then re-read via RPC
+          let workerFallbackSignal: GlobalSignal | null = null
+          if (data?.success && (!data.signal || data.status === 'SYNCING')) {
+            workerFallbackSignal = await this._triggerWorkerSignal(periodNumber)
+            const retryRes = await callRpc()
+            if (retryRes.ok) {
+              data = await retryRes.json()
+              if (typeof data?.tokens_balance === 'number') this._setTokenBalance(data.tokens_balance)
+            }
           }
-          if (['INVALID_LICENSE', 'KEY_NOT_FOUND'].includes(data?.error)) {
-            this.logout()
-            return { success: false, error: 'KEY_DELETED' }
+
+          const resolvedSignal = normalizeSignalRow(data?.signal || workerFallbackSignal)
+          if (resolvedSignal) {
+            return {
+              success: resolvedSignal.issue_number === periodNumber,
+              signal: resolvedSignal as AuthorizedPredictionResult['signal'],
+              tokensBalance: typeof data?.tokens_balance === 'number' ? data.tokens_balance : this.getTokenBalance()
+            }
           }
         }
-
-        // If SYNCING, ask Edge Worker to compute & store central signal, then re-read via RPC
-        let workerFallbackSignal: GlobalSignal | null = null
-        if (data?.success && (!data.signal || data.status === 'SYNCING')) {
-          workerFallbackSignal = await this._triggerWorkerSignal(periodNumber)
-          const retryRes = await callRpc()
-          if (retryRes.ok) {
-            data = await retryRes.json()
-            if (typeof data?.tokens_balance === 'number') this._setTokenBalance(data.tokens_balance)
-          }
-        }
-
-        const resolvedSignal = normalizeSignalRow(data?.signal || workerFallbackSignal)
-        if (resolvedSignal) {
-          return {
-            success: resolvedSignal.issue_number === periodNumber,
-            signal: resolvedSignal as AuthorizedPredictionResult['signal'],
-            tokensBalance: typeof data?.tokens_balance === 'number' ? data.tokens_balance : this.getTokenBalance()
-          }
-        }
-      }
-    } catch { /* Fallback to legacy REST path */ }
+      } catch { /* Fallback to legacy REST path */ }
+    }
 
     // 2. Fallback path: check central signal first before deducting token
     let cloudSignal = await this.getGlobalSignal(periodNumber)
@@ -475,9 +501,11 @@ class SupabaseService {
    */
   async settlePastDrawsInSupabase(draws: Array<{ issue_number: string; actual_number?: number | null; actual_result?: string | null; result_type?: string | null }>): Promise<void> {
     if (!Array.isArray(draws) || draws.length === 0) return
+
+    const patchPromises: Array<Promise<any>> = []
     for (const draw of draws.slice(0, 8)) {
       const issue = draw.issue_number
-      if (!issue) continue
+      if (!issue || this._settledIssuesCache.has(issue)) continue
       const num = draw.actual_number !== undefined && draw.actual_number !== null && !isNaN(Number(draw.actual_number))
         ? Number(draw.actual_number)
         : null
@@ -486,16 +514,27 @@ class SupabaseService {
         : (draw.actual_result || draw.result_type ? String(draw.actual_result || draw.result_type).toLowerCase() : null)
       if (!resType) continue
 
-      try {
-        await fetch(`${SUPABASE_CONFIG.API_URL}/rest/v1/global_signals?issue_number=eq.${encodeURIComponent(issue)}`, {
+      this._settledIssuesCache.add(issue)
+      patchPromises.push(
+        fetch(`${SUPABASE_CONFIG.API_URL}/rest/v1/global_signals?issue_number=eq.${encodeURIComponent(issue)}`, {
           method: 'PATCH',
           headers: this._headers,
           body: JSON.stringify({
             actual_result: resType,
             actual_number: num
           })
+        }).catch(() => {
+          this._settledIssuesCache.delete(issue)
         })
-      } catch { /* noop */ }
+      )
+    }
+
+    if (patchPromises.length > 0) {
+      if (this._settledIssuesCache.size > 400) {
+        const keys = Array.from(this._settledIssuesCache)
+        for (let i = 0; i < keys.length - 200; i++) this._settledIssuesCache.delete(keys[i])
+      }
+      await Promise.allSettled(patchPromises)
     }
   }
 
@@ -562,35 +601,59 @@ class SupabaseService {
 
     try {
       let blocked = false
-      for (let offset = 0; offset < target; offset += pageSize) {
-        const batchLimit = Math.min(pageSize, target - offset)
-        const res = await fetch(
-          `${SUPABASE_CONFIG.API_URL}/rest/v1/global_signals?issue_number=like.20*&order=issue_number.desc&limit=${batchLimit}&offset=${offset}`,
-          { headers: this._headers }
-        )
-        if (res.status === 401 || res.status === 403) {
-          blocked = true
-          break
+      const firstLimit = Math.min(pageSize, target)
+      const firstRes = await fetch(
+        `${SUPABASE_CONFIG.API_URL}/rest/v1/global_signals?issue_number=like.20*&order=issue_number.desc&limit=${firstLimit}&offset=0`,
+        { headers: this._headers }
+      )
+      if (firstRes.status === 401 || firstRes.status === 403) {
+        blocked = true
+      } else if (firstRes.ok) {
+        const firstRows = await firstRes.json()
+        if (Array.isArray(firstRows) && firstRows.length > 0) {
+          for (const r of firstRows) {
+            if (r.issue_number && String(r.issue_number).startsWith('20')) collected.push(r as GlobalSignal)
+          }
+          if (firstRows.length === firstLimit && target > pageSize) {
+            const pageOffsets: number[] = []
+            for (let offset = pageSize; offset < target; offset += pageSize) {
+              pageOffsets.push(offset)
+            }
+            const pageResults = await Promise.all(
+              pageOffsets.map(async offset => {
+                const batchLimit = Math.min(pageSize, target - offset)
+                const res = await fetch(
+                  `${SUPABASE_CONFIG.API_URL}/rest/v1/global_signals?issue_number=like.20*&order=issue_number.desc&limit=${batchLimit}&offset=${offset}`,
+                  { headers: this._headers }
+                )
+                if (!res.ok) return []
+                const rows = await res.json()
+                return Array.isArray(rows) ? rows : []
+              })
+            )
+            for (const rows of pageResults) {
+              for (const r of rows) {
+                if (r.issue_number && String(r.issue_number).startsWith('20')) collected.push(r as GlobalSignal)
+              }
+            }
+          }
         }
-        if (!res.ok) break
-        const rows = await res.json()
-        if (!Array.isArray(rows) || rows.length === 0) break
-        for (const r of rows) {
-          if (r.issue_number && String(r.issue_number).startsWith('20')) collected.push(r as GlobalSignal)
-        }
-        if (rows.length < batchLimit) break
       }
       if (collected.length > 0 && !blocked) return collected
 
-      const rpcRes = await fetch(`${SUPABASE_CONFIG.API_URL}/rest/v1/rpc/get_recent_settled_signals`, {
-        method: 'POST',
-        headers: this._headers,
-        body: JSON.stringify({ p_limit: Math.min(1000, target) })
-      })
-      if (rpcRes.ok) {
-        const rows = await rpcRes.json()
-        if (Array.isArray(rows)) {
-          return rows.filter((r: any) => r.issue_number && String(r.issue_number).startsWith('20')) as GlobalSignal[]
+      if (this._rpcSupport.recentSettled) {
+        const rpcRes = await fetch(`${SUPABASE_CONFIG.API_URL}/rest/v1/rpc/get_recent_settled_signals`, {
+          method: 'POST',
+          headers: this._headers,
+          body: JSON.stringify({ p_limit: Math.min(1000, target) })
+        })
+        if (rpcRes.status === 404) {
+          this._rpcSupport.recentSettled = false
+        } else if (rpcRes.ok) {
+          const rows = await rpcRes.json()
+          if (Array.isArray(rows)) {
+            return rows.filter((r: any) => r.issue_number && String(r.issue_number).startsWith('20')) as GlobalSignal[]
+          }
         }
       }
     } catch { /* noop */ }

@@ -6,7 +6,7 @@
  * - Adds quantum version badge and gold subline.
  */
 
-import { useState, useEffect } from 'react'
+import { memo, useState, useEffect } from 'react'
 
 interface HeaderProps {
   isLiveFeed: boolean
@@ -19,7 +19,7 @@ interface HeaderProps {
   onInstallPwa?: () => void
 }
 
-export function Header({
+export const Header = memo(function Header({
   isLiveFeed,
   isResolving,
 }: HeaderProps) {
@@ -88,5 +88,5 @@ export function Header({
       </div>
     </header>
   )
-}
+})
 

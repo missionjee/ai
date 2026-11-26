@@ -3,21 +3,36 @@
  * Ported directly to match demo.html layout, typography, scanlines, and Sovereign Gold action button.
  */
 
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import { cn } from '@/lib/utils'
+import { useCountdown } from '@/hooks/useCountdown'
 import type { PredictionResult } from '@/types'
+
+function CountdownClock({ countdown, isUrgent }: { countdown?: string; isUrgent?: boolean }) {
+  const hook = useCountdown()
+  const display = countdown ?? hook.formatted
+  const urgent = isUrgent ?? hook.isUrgent
+  return (
+    <div className="countdown-box">
+      <span className="countdown-label">DRAW IN</span>
+      <span className={cn('countdown-timer', urgent && 'urgent')}>
+        {display}
+      </span>
+    </div>
+  )
+}
 
 interface PredictionHeroProps {
   prediction: PredictionResult | null
   tokensBalance: number
   periodLabel: string
-  countdown: string
-  isUrgent: boolean
+  countdown?: string
+  isUrgent?: boolean
   onCopy: () => void
   onUnlockTokens?: () => void
 }
 
-export function PredictionHero({
+export const PredictionHero = memo(function PredictionHero({
   prediction,
   tokensBalance,
   periodLabel,
@@ -85,12 +100,7 @@ export function PredictionHero({
           <span className="period-title">TARGET</span>
           <span className="period-num">{periodLabel}</span>
         </div>
-        <div className="countdown-box">
-          <span className="countdown-label">DRAW IN</span>
-          <span className={cn('countdown-timer', isUrgent && 'urgent')}>
-            {countdown}
-          </span>
-        </div>
+        <CountdownClock countdown={countdown} isUrgent={isUrgent} />
       </div>
 
       {/* Main Prediction Banner */}
@@ -189,5 +199,5 @@ export function PredictionHero({
       </div>
     </main>
   )
-}
+})
 

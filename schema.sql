@@ -338,6 +338,12 @@ create index if not exists idx_global_signals_issue on public.global_signals (is
 create index if not exists idx_global_signals_settled_wingo
     on public.global_signals (issue_number desc)
     where actual_number is not null and issue_number like '20%';
+create index if not exists idx_global_signals_active_bets_wingo
+    on public.global_signals (issue_number desc)
+    where issue_number like '20%' and stake_units <> '0U' and predicted_type is not null;
+create index if not exists idx_global_signals_unsettled_wingo
+    on public.global_signals (issue_number desc)
+    where issue_number like '20%' and actual_number is null;
 
 -- Realtime Publication for instant sub-second WebSocket broadcast to all apps
 alter publication supabase_realtime add table public.global_signals;

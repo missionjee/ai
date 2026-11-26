@@ -44,6 +44,12 @@ class SupabaseService {
     constructor() {
         this.deviceId = this._getOrCreateDeviceId();
         this.session = this.getSession();
+        this._rpcSupport = {
+            consume: true,
+            verifyDevice: true,
+            getAuthorized: true,
+            recentSettled: true
+        };
     }
 
     _getOrCreateDeviceId() {
@@ -223,43 +229,50 @@ class SupabaseService {
             };
         }
 
-        // Try Supabase RPC for cloud-synchronized token deduction & device lock
-        try {
-            const res = await fetch(`${SUPABASE_CONFIG.API_URL}/rest/v1/rpc/consume_prediction_token`, {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                    "apikey": SUPABASE_CONFIG.ANON_KEY,
-                    "Authorization": `Bearer ${SUPABASE_CONFIG.ANON_KEY}`
-                },
-                body: JSON.stringify({
-                    p_license_key: session.key,
-                    p_device_id: deviceId,
-                    p_period: String(periodNumber),
-                    p_prediction_type: predictionType
-                })
-            });
-
-            if (res.ok) {
-                const data = await res.json();
-                if (data && data.success) {
-                    this._setTokenBalance(data.tokens_balance);
-                    return { success: true, remainingTokens: data.tokens_balance, deducted: data.deducted };
-                } else if (data && data.error === "DEVICE_MISMATCH") {
-                    this.logoutDueToDeviceConflict();
-                    return { success: false, error: "DEVICE_MISMATCH" };
-                } else if (data && data.error === "INSUFFICIENT_TOKENS") {
-                    this._setTokenBalance(0);
-                    return { success: false, error: "INSUFFICIENT_TOKENS", remainingTokens: 0 };
-                } else if (data && (data.error === "KEY_NOT_FOUND" || data.error === "INVALID_KEY" || data.error === "KEY_DELETED")) {
-                    this.logout();
-                    return { success: false, error: "KEY_DELETED" };
-                }
-            }
-        } catch (e) {}
-
         const ledgerKey = `hiroto_deducted_${periodNumber}`;
-        if (safeStorage.getItem(ledgerKey)) {
+        const alreadyDeductedLocally = !!safeStorage.getItem(ledgerKey);
+
+        // Try Supabase RPC for cloud-synchronized token deduction & device lock
+        if (this._rpcSupport.consume) {
+            try {
+                const res = await fetch(`${SUPABASE_CONFIG.API_URL}/rest/v1/rpc/consume_prediction_token`, {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "apikey": SUPABASE_CONFIG.ANON_KEY,
+                        "Authorization": `Bearer ${SUPABASE_CONFIG.ANON_KEY}`
+                    },
+                    body: JSON.stringify({
+                        p_license_key: session.key,
+                        p_device_id: deviceId,
+                        p_period: String(periodNumber),
+                        p_prediction_type: predictionType
+                    })
+                });
+
+                if (res.status === 404) {
+                    this._rpcSupport.consume = false;
+                } else if (res.ok) {
+                    const data = await res.json();
+                    if (data && data.success) {
+                        safeStorage.setItem(ledgerKey, "1");
+                        this._setTokenBalance(data.tokens_balance);
+                        return { success: true, remainingTokens: data.tokens_balance, deducted: data.deducted };
+                    } else if (data && data.error === "DEVICE_MISMATCH") {
+                        this.logoutDueToDeviceConflict();
+                        return { success: false, error: "DEVICE_MISMATCH" };
+                    } else if (data && data.error === "INSUFFICIENT_TOKENS") {
+                        this._setTokenBalance(0);
+                        return { success: false, error: "INSUFFICIENT_TOKENS", remainingTokens: 0 };
+                    } else if (data && (data.error === "KEY_NOT_FOUND" || data.error === "INVALID_KEY" || data.error === "KEY_DELETED")) {
+                        this.logout();
+                        return { success: false, error: "KEY_DELETED" };
+                    }
+                }
+            } catch (e) {}
+        }
+
+        if (alreadyDeductedLocally) {
             return { success: true, remainingTokens: currentTokens, deducted: 0 };
         }
 
@@ -279,36 +292,43 @@ class SupabaseService {
         if (!session || !session.key) return { valid: false };
 
         try {
-            const rpcRes = await fetch(`${SUPABASE_CONFIG.API_URL}/rest/v1/rpc/verify_single_device`, {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                    "apikey": SUPABASE_CONFIG.ANON_KEY,
-                    "Authorization": `Bearer ${SUPABASE_CONFIG.ANON_KEY}`
-                },
-                body: JSON.stringify({
-                    p_license_key: session.key,
-                    p_device_id: this.deviceId
-                })
-            });
+            let needsFallback = !this._rpcSupport.verifyDevice;
 
-            if (rpcRes.ok) {
-                const data = await rpcRes.json();
-                if (data && data.valid) {
-                    if (typeof data.tokens_balance === "number") this._setTokenBalance(data.tokens_balance);
-                    return { valid: true };
-                }
-                if (data && data.reason === "DEVICE_MISMATCH") {
-                    this.logoutDueToDeviceConflict();
-                    return { valid: false, reason: "DEVICE_MISMATCH" };
-                }
-                if (data && (data.reason === "KEY_NOT_FOUND" || data.reason === "INACTIVE")) {
-                    this.logout();
-                    return { valid: false, reason: data.reason };
+            if (this._rpcSupport.verifyDevice) {
+                const rpcRes = await fetch(`${SUPABASE_CONFIG.API_URL}/rest/v1/rpc/verify_single_device`, {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "apikey": SUPABASE_CONFIG.ANON_KEY,
+                        "Authorization": `Bearer ${SUPABASE_CONFIG.ANON_KEY}`
+                    },
+                    body: JSON.stringify({
+                        p_license_key: session.key,
+                        p_device_id: this.deviceId
+                    })
+                });
+
+                if (rpcRes.ok) {
+                    const data = await rpcRes.json();
+                    if (data && data.valid) {
+                        if (typeof data.tokens_balance === "number") this._setTokenBalance(data.tokens_balance);
+                        return { valid: true };
+                    }
+                    if (data && data.reason === "DEVICE_MISMATCH") {
+                        this.logoutDueToDeviceConflict();
+                        return { valid: false, reason: "DEVICE_MISMATCH" };
+                    }
+                    if (data && (data.reason === "KEY_NOT_FOUND" || data.reason === "INACTIVE")) {
+                        this.logout();
+                        return { valid: false, reason: data.reason };
+                    }
+                } else if (rpcRes.status === 404) {
+                    this._rpcSupport.verifyDevice = false;
+                    needsFallback = true;
                 }
             }
 
-            if (rpcRes.status === 404) {
+            if (needsFallback) {
                 const res = await fetch(`${SUPABASE_CONFIG.API_URL}/rest/v1/user_profiles?license_key=eq.${encodeURIComponent(session.key)}&select=active_device_id,tokens_balance,status`, {
                     method: "GET",
                     headers: {
@@ -381,36 +401,58 @@ class SupabaseService {
 
         try {
             let blocked = false;
-            for (let offset = 0; offset < target; offset += pageSize) {
-                const batchLimit = Math.min(pageSize, target - offset);
-                const res = await fetch(
-                    `${SUPABASE_CONFIG.API_URL}/rest/v1/global_signals?issue_number=like.20*&order=issue_number.desc&limit=${batchLimit}&offset=${offset}`,
-                    { headers }
-                );
-                if (res.status === 401 || res.status === 403) {
-                    blocked = true;
-                    break;
+            const firstLimit = Math.min(pageSize, target);
+            const firstRes = await fetch(
+                `${SUPABASE_CONFIG.API_URL}/rest/v1/global_signals?issue_number=like.20*&order=issue_number.desc&limit=${firstLimit}&offset=0`,
+                { headers }
+            );
+            if (firstRes.status === 401 || firstRes.status === 403) {
+                blocked = true;
+            } else if (firstRes.ok) {
+                const firstRows = await firstRes.json();
+                if (Array.isArray(firstRows) && firstRows.length > 0) {
+                    for (const r of firstRows) {
+                        if (r.issue_number && String(r.issue_number).startsWith("20")) collected.push(r);
+                    }
+                    if (firstRows.length === firstLimit && target > pageSize) {
+                        const offsets = [];
+                        for (let offset = pageSize; offset < target; offset += pageSize) offsets.push(offset);
+                        const pageResults = await Promise.all(
+                            offsets.map(async offset => {
+                                const batchLimit = Math.min(pageSize, target - offset);
+                                const res = await fetch(
+                                    `${SUPABASE_CONFIG.API_URL}/rest/v1/global_signals?issue_number=like.20*&order=issue_number.desc&limit=${batchLimit}&offset=${offset}`,
+                                    { headers }
+                                );
+                                if (!res.ok) return [];
+                                const rows = await res.json();
+                                return Array.isArray(rows) ? rows : [];
+                            })
+                        );
+                        for (const rows of pageResults) {
+                            for (const r of rows) {
+                                if (r.issue_number && String(r.issue_number).startsWith("20")) collected.push(r);
+                            }
+                        }
+                    }
                 }
-                if (!res.ok) break;
-                const rows = await res.json();
-                if (!Array.isArray(rows) || rows.length === 0) break;
-                for (const r of rows) {
-                    if (r.issue_number && String(r.issue_number).startsWith("20")) collected.push(r);
-                }
-                if (rows.length < batchLimit) break;
             }
             if (collected.length > 0 && !blocked) return collected;
 
             // Settled history RPC fallback when direct REST select on global_signals is locked by RLS
-            const rpcRes = await fetch(`${SUPABASE_CONFIG.API_URL}/rest/v1/rpc/get_recent_settled_signals`, {
-                method: "POST",
-                headers: { ...headers, "Content-Type": "application/json" },
-                body: JSON.stringify({ p_limit: Math.min(1000, target) })
-            });
-            if (rpcRes.ok) {
-                const rows = await rpcRes.json();
-                if (Array.isArray(rows)) {
-                    return rows.filter(r => r.issue_number && String(r.issue_number).startsWith("20"));
+            if (this._rpcSupport.recentSettled) {
+                const rpcRes = await fetch(`${SUPABASE_CONFIG.API_URL}/rest/v1/rpc/get_recent_settled_signals`, {
+                    method: "POST",
+                    headers: { ...headers, "Content-Type": "application/json" },
+                    body: JSON.stringify({ p_limit: Math.min(1000, target) })
+                });
+                if (rpcRes.status === 404) {
+                    this._rpcSupport.recentSettled = false;
+                } else if (rpcRes.ok) {
+                    const rows = await rpcRes.json();
+                    if (Array.isArray(rows)) {
+                        return rows.filter(r => r.issue_number && String(r.issue_number).startsWith("20"));
+                    }
                 }
             }
         } catch (e) {}
@@ -461,57 +503,61 @@ class SupabaseService {
         const session = this.getSession();
         if (!session || !session.key) return { success: false, error: "AUTH_REQUIRED" };
 
-        try {
-            const callRpc = async () => fetch(`${SUPABASE_CONFIG.API_URL}/rest/v1/rpc/get_authorized_prediction`, {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                    "apikey": SUPABASE_CONFIG.ANON_KEY,
-                    "Authorization": `Bearer ${SUPABASE_CONFIG.ANON_KEY}`
-                },
-                body: JSON.stringify({
-                    p_license_key: session.key,
-                    p_device_id: this.deviceId,
-                    p_period: String(periodNumber)
-                })
-            });
+        if (this._rpcSupport.getAuthorized) {
+            try {
+                const callRpc = async () => fetch(`${SUPABASE_CONFIG.API_URL}/rest/v1/rpc/get_authorized_prediction`, {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "apikey": SUPABASE_CONFIG.ANON_KEY,
+                        "Authorization": `Bearer ${SUPABASE_CONFIG.ANON_KEY}`
+                    },
+                    body: JSON.stringify({
+                        p_license_key: session.key,
+                        p_device_id: this.deviceId,
+                        p_period: String(periodNumber)
+                    })
+                });
 
-            let rpcRes = await callRpc();
-            if (rpcRes.ok) {
-                let data = await rpcRes.json();
-                if (typeof data?.tokens_balance === "number") this._setTokenBalance(data.tokens_balance);
+                let rpcRes = await callRpc();
+                if (rpcRes.status === 404) {
+                    this._rpcSupport.getAuthorized = false;
+                } else if (rpcRes.ok) {
+                    let data = await rpcRes.json();
+                    if (typeof data?.tokens_balance === "number") this._setTokenBalance(data.tokens_balance);
 
-                if (!data?.success) {
-                    if (data?.error === "DEVICE_MISMATCH") {
-                        this.logoutDueToDeviceConflict();
-                        return { success: false, error: "DEVICE_MISMATCH" };
+                    if (!data?.success) {
+                        if (data?.error === "DEVICE_MISMATCH") {
+                            this.logoutDueToDeviceConflict();
+                            return { success: false, error: "DEVICE_MISMATCH" };
+                        }
+                        if (data?.error === "INSUFFICIENT_TOKENS") {
+                            this._setTokenBalance(0);
+                            return { success: false, error: "INSUFFICIENT_TOKENS", tokensBalance: 0 };
+                        }
                     }
-                    if (data?.error === "INSUFFICIENT_TOKENS") {
-                        this._setTokenBalance(0);
-                        return { success: false, error: "INSUFFICIENT_TOKENS", tokensBalance: 0 };
+
+                    let workerFallback = null;
+                    if (data?.success && (!data.signal || data.status === "SYNCING")) {
+                        workerFallback = await this._triggerWorkerSignal(periodNumber);
+                        const retryRes = await callRpc();
+                        if (retryRes.ok) {
+                            data = await retryRes.json();
+                            if (typeof data?.tokens_balance === "number") this._setTokenBalance(data.tokens_balance);
+                        }
+                    }
+
+                    const sig = data?.signal || workerFallback;
+                    if (sig && sig.predicted_type) {
+                        return {
+                            success: true,
+                            signal: sig,
+                            tokensBalance: typeof data?.tokens_balance === "number" ? data.tokens_balance : this.getTokenBalance()
+                        };
                     }
                 }
-
-                let workerFallback = null;
-                if (data?.success && (!data.signal || data.status === "SYNCING")) {
-                    workerFallback = await this._triggerWorkerSignal(periodNumber);
-                    const retryRes = await callRpc();
-                    if (retryRes.ok) {
-                        data = await retryRes.json();
-                        if (typeof data?.tokens_balance === "number") this._setTokenBalance(data.tokens_balance);
-                    }
-                }
-
-                const sig = data?.signal || workerFallback;
-                if (sig && sig.predicted_type) {
-                    return {
-                        success: true,
-                        signal: sig,
-                        tokensBalance: typeof data?.tokens_balance === "number" ? data.tokens_balance : this.getTokenBalance()
-                    };
-                }
-            }
-        } catch (e) {}
+            } catch (e) {}
+        }
 
         // Fallback if RPC not yet pushed: inspect signal BEFORE deducting tokens
         let cloudSignal = await this.getGlobalSignal(periodNumber);

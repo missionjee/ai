@@ -3,6 +3,7 @@
  * Upgraded to match demo.html specification with 3-card chiseled grid and luminous values.
  */
 
+import { memo } from 'react'
 import type { PredictionResult } from '@/types'
 
 interface MetricsRowProps {
@@ -12,7 +13,7 @@ interface MetricsRowProps {
   onClickTokens?: () => void
 }
 
-export function MetricsRow({ tokensBalance, streak, prediction, onClickTokens }: MetricsRowProps) {
+export const MetricsRow = memo(function MetricsRow({ tokensBalance, streak, prediction, onClickTokens }: MetricsRowProps) {
   const consensus = prediction
     ? `${Math.max(prediction.bigProb || 50, prediction.smallProb || 50)}%`
     : '--'
@@ -58,5 +59,5 @@ export function MetricsRow({ tokensBalance, streak, prediction, onClickTokens }:
       </div>
     </section>
   )
-}
+})
 

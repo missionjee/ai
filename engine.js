@@ -451,24 +451,42 @@ export class PredictionEngine {
     }
 
     // ==============================================================================
-    // DISCRETE FOURIER SPECTRAL HARMONIC ANALYSIS
+    // DISCRETE FOURIER SPECTRAL HARMONIC ANALYSIS (Cached Sin/Cos LUTs)
     // ==============================================================================
     _computeSpectralHarmonics(tokens) {
         const n = Math.min(32, tokens.length);
         if (n < 8) return { dominantPeriod: 0, peakPower: 0, phaseBias: 0.5 };
 
+        if (!PredictionEngine._fourierCache) PredictionEngine._fourierCache = new Map();
+        let lut = PredictionEngine._fourierCache.get(n);
+        const halfN = Math.floor(n / 2);
+        if (!lut) {
+            const cos = new Float64Array((halfN + 1) * n);
+            const sin = new Float64Array((halfN + 1) * n);
+            for (let k = 1; k <= halfN; k++) {
+                const step = (2 * Math.PI * k) / n;
+                const row = k * n;
+                for (let t = 0; t < n; t++) {
+                    const angle = step * t;
+                    cos[row + t] = Math.cos(angle);
+                    sin[row + t] = Math.sin(angle);
+                }
+            }
+            lut = { cos, sin };
+            PredictionEngine._fourierCache.set(n, lut);
+        }
+
         const offset = tokens.length - n;
         let maxPower = 0;
         let peakK = 1;
 
-        for (let k = 1; k <= Math.floor(n / 2); k++) {
+        for (let k = 1; k <= halfN; k++) {
             let re = 0, im = 0;
-            const step = (2 * Math.PI * k) / n;
+            const row = k * n;
             for (let t = 0; t < n; t++) {
                 const v = tokens[offset + t] === 1 ? 1.0 : -1.0;
-                const angle = step * t;
-                re += v * Math.cos(angle);
-                im -= v * Math.sin(angle);
+                re += v * lut.cos[row + t];
+                im -= v * lut.sin[row + t];
             }
             const power = (re * re + im * im) / n;
             if (power > maxPower) {
@@ -500,29 +518,101 @@ export class PredictionEngine {
     }
 
     // ==============================================================================
-    // ONLINE DYNAMIC SELF-LEARNING (Single-Pass Hedge + Platt + Conformal)
+    // ONLINE DYNAMIC SELF-LEARNING (Zero-Allocation Typed Single-Pass Hedge + Platt + Conformal)
     // ==============================================================================
-    _updateDynamicSelfLearning(validHistory) {
+    _updateDynamicSelfLearning(validHistory, preTokens = null, preDigits = null) {
         if (!validHistory || validHistory.length < 5) return;
 
-        const maxDepth = Math.min(this.hedgeTracker.horizons.macro.depth, validHistory.length - 1);
+        const len = validHistory.length;
+        let tokens = preTokens;
+        let digits = preDigits;
+        if (!tokens || !digits) {
+            tokens = new Uint8Array(len);
+            digits = new Uint8Array(len);
+            for (let i = 0; i < len; i++) {
+                const d = validHistory[i];
+                tokens[i] = (d.actual_result || d.result_type || "").toLowerCase() === "big" ? 1 : 0;
+                const parsed = (d.actual_number !== null && d.actual_number !== undefined) ? parseInt(d.actual_number, 10) : 4;
+                digits[i] = isNaN(parsed) ? 4 : Math.max(0, Math.min(9, parsed));
+            }
+        }
+
+        const submodelNames = Object.keys(this.modelTrackers);
+        const results = {};
+        for (const name of submodelNames) {
+            results[name] = { hits: 0, total: 0, brierMicro: 0, brierMeso: 0, brierMacro: 0 };
+        }
+
+        const horizons = this.hedgeTracker.horizons;
+        const maxDepth = Math.min(horizons.macro.depth, len - 1);
+        const microDen = Math.min(horizons.micro.depth, maxDepth);
+        const mesoDen = Math.min(horizons.meso.depth, maxDepth);
         const stepRecords = [];
 
-        const updated = this.hedgeTracker.evaluateTrackers(
-            validHistory,
-            (hist) => this._computeRawSubmodels(hist),
-            this.modelTrackers,
-            (k, subHist, preds, actual) => {
-                if (k <= 30 && subHist.length >= 6) {
-                    stepRecords.push({ subHist, preds, actual });
-                }
+        for (let k = maxDepth; k >= 1; k--) {
+            const targetIdx = len - k;
+            const subTok = tokens.subarray(0, targetIdx);
+            const subDig = digits.subarray(0, targetIdx);
+            const actual = tokens[targetIdx];
+            const preds = this._computeRawSubmodelsTyped(subTok, subDig);
+
+            for (const name of submodelNames) {
+                if (!preds[name]) continue;
+                const p = preds[name].prob;
+                const predToken = preds[name].predToken;
+                const brier = (p - actual) * (p - actual);
+
+                if (k <= horizons.micro.depth) results[name].brierMicro += brier / microDen;
+                if (k <= horizons.meso.depth) results[name].brierMeso += brier / mesoDen;
+                results[name].brierMacro += brier / maxDepth;
+
+                results[name].total++;
+                if (Math.abs(p - 0.50) < 1e-4) results[name].hits += 0.5;
+                else if (predToken === actual) results[name].hits++;
             }
-        );
+
+            if (k <= 30 && targetIdx >= 6) {
+                stepRecords.push({ targetIdx, preds, actual });
+            }
+        }
+
+        const updated = {};
+        for (const name of submodelNames) {
+            const tr = results[name];
+            const acc = tr.total > 0 ? tr.hits / tr.total : 0.50;
+            const blendedLoss = (
+                horizons.micro.weight * tr.brierMicro +
+                horizons.meso.weight * tr.brierMeso +
+                horizons.macro.weight * tr.brierMacro
+            );
+
+            let hedgeWeight = Math.exp(-1.5 * blendedLoss) * 2.2;
+            let inverted = false;
+
+            if (acc <= 0.34 && tr.total >= 25) {
+                inverted = true;
+                hedgeWeight = 1.15;
+            } else if (acc >= 0.56) {
+                hedgeWeight *= 1.35;
+            } else if (acc <= 0.38 && tr.total >= 12) {
+                hedgeWeight *= 0.25;
+            } else if (acc < 0.48) {
+                hedgeWeight *= 0.65;
+            }
+
+            updated[name] = {
+                hits: tr.hits,
+                total: tr.total,
+                accuracy: Math.round(acc * 100),
+                weight: parseFloat(Math.max(0.10, Math.min(4.00, hedgeWeight)).toFixed(2)),
+                inverted
+            };
+        }
         this.modelTrackers = updated;
 
         // Train Platt Calibrator & Conformal Risk Gator in causal chronological order
         for (let i = 0; i < stepRecords.length; i++) {
-            const { subHist, preds, actual } = stepRecords[i];
+            const { targetIdx, preds, actual } = stepRecords[i];
             const subResults = [];
             for (const [name, tr] of Object.entries(this.modelTrackers)) {
                 if (!preds[name]) continue;
@@ -543,24 +633,18 @@ export class PredictionEngine {
                 });
             }
 
-            // Compute fast context for MoE routing matching predict()
-            const sLen = subHist.length;
-            const toks = new Array(sLen);
-            for (let j = 0; j < sLen; j++) {
-                const it = subHist[j];
-                toks[j] = (it.actual_result || it.result_type || "").toLowerCase() === "big" ? 1 : 0;
-            }
-            const lastT = toks[sLen - 1];
+            const lastT = tokens[targetIdx - 1];
             let st = 1;
-            for (let j = sLen - 2; j >= 0; j--) {
-                if (toks[j] === lastT) st++; else break;
+            for (let j = targetIdx - 2; j >= 0; j--) {
+                if (tokens[j] === lastT) st++; else break;
             }
             let al = 0;
-            for (let j = sLen - 1; j >= Math.max(1, sLen - 6); j--) {
-                if (toks[j] !== toks[j - 1]) al++; else break;
+            for (let j = targetIdx - 1; j >= Math.max(1, targetIdx - 6); j--) {
+                if (tokens[j] !== tokens[j - 1]) al++; else break;
             }
-            const is22 = sLen >= 4 && toks[sLen - 4] === toks[sLen - 3] && toks[sLen - 2] === toks[sLen - 1] && toks[sLen - 4] !== toks[sLen - 2];
-            const hurstH = this._computeHurstExponent(toks.slice(-30)) - 0.025;
+            const is22 = targetIdx >= 4 && tokens[targetIdx - 4] === tokens[targetIdx - 3] && tokens[targetIdx - 2] === tokens[targetIdx - 1] && tokens[targetIdx - 4] !== tokens[targetIdx - 2];
+            const hStart = Math.max(0, targetIdx - 30);
+            const hurstH = this._computeHurstExponent(tokens.subarray(hStart, targetIdx)) - 0.025;
 
             const moeRes = this.moeRouter.route({
                 hurstH: Math.max(0, Math.min(1, hurstH)),
@@ -584,7 +668,7 @@ export class PredictionEngine {
     }
 
     // ==============================================================================
-    // 13 BITMASK-ACCELERATED STATISTICAL SUBMODELS
+    // 13 BITMASK-ACCELERATED STATISTICAL SUBMODELS (LUT + Typed-Array Core)
     // ==============================================================================
     _computeRawSubmodels(history) {
         const n = history.length;
@@ -596,25 +680,61 @@ export class PredictionEngine {
             const parsed = (d.actual_number !== null && d.actual_number !== undefined) ? parseInt(d.actual_number, 10) : 4;
             digits[i] = isNaN(parsed) ? 4 : Math.max(0, Math.min(9, parsed));
         }
+        return this._computeRawSubmodelsTyped(tokens, digits);
+    }
 
-        // 1. Context Attention (Multi-scale Soft Similarity Kernel)
+    _computeRawSubmodelsTyped(tokens, digits) {
+        const n = tokens.length;
+
+        if (!PredictionEngine._luts) {
+            const attDecay = new Float64Array(256);
+            for (let a = 0; a < 256; a++) attDecay[a] = Math.exp(-a / 120);
+            const patDecay = new Float64Array(256);
+            for (let a = 0; a < 256; a++) patDecay[a] = Math.exp(-a / 240);
+            const expNegDig = new Float64Array(128);
+            for (let td = 0; td <= 1; td++) {
+                for (let sum = 0; sum < 64; sum++) {
+                    expNegDig[td * 64 + sum] = Math.exp(-td * 1.6 - (sum / 18.0));
+                }
+            }
+            const holoDecay = new Float64Array(3005);
+            for (let a = 0; a < 3005; a++) holoDecay[a] = Math.exp(-a / 1500);
+            const w5Lut = new Float64Array(16 * 16);
+            for (let d5 = 0; d5 <= 10; d5++) {
+                for (let s5 = 0; s5 <= 10; s5++) {
+                    w5Lut[d5 * 16 + s5] = Math.exp(-d5 / 3.2) * Math.exp(-s5 / 4.5);
+                }
+            }
+            const w3Lut = new Float64Array(8 * 8);
+            for (let d3 = 0; d3 <= 6; d3++) {
+                for (let s3 = 0; s3 <= 6; s3++) {
+                    w3Lut[d3 * 8 + s3] = Math.exp(-d3 / 2.2) * Math.exp(-s3 / 3.0);
+                }
+            }
+            PredictionEngine._luts = { attDecay, patDecay, expNegDig, holoDecay, w5Lut, w3Lut };
+        }
+        const { attDecay, patDecay, expNegDig } = PredictionEngine._luts;
+
+        // 1. Context Attention (Multi-scale Soft Similarity Kernel via LUT)
         let attScoreB = 0, attScoreS = 0;
         for (const ctxLen of [2, 3, 4, 5]) {
             if (n <= ctxLen) continue;
             const currStart = n - ctxLen;
             for (let i = 0; i <= n - ctxLen - 1; i++) {
                 let tokenDiff = 0;
-                let digitDiff = 0;
+                let digSum = 0;
                 for (let j = 0; j < ctxLen; j++) {
                     if (tokens[i + j] !== tokens[currStart + j]) {
                         tokenDiff++;
                         if (tokenDiff > 1) break;
                     }
-                    digitDiff += Math.abs(digits[i + j] - digits[currStart + j]) / 9.0;
+                    const df = digits[i + j] - digits[currStart + j];
+                    digSum += df < 0 ? -df : df;
                 }
                 if (tokenDiff <= 1) {
                     const age = n - 1 - (i + ctxLen);
-                    const weight = Math.exp(-tokenDiff * 1.6 - digitDiff * 0.5) * Math.exp(-age / 120);
+                    const decayW = age < 256 ? attDecay[age] : Math.exp(-age / 120);
+                    const weight = expNegDig[(tokenDiff << 6) + Math.min(63, digSum)] * decayW;
                     if (tokens[i + ctxLen] === 1) attScoreB += weight;
                     else attScoreS += weight;
                 }
@@ -622,7 +742,7 @@ export class PredictionEngine {
         }
         const attP = (attScoreB + 0.5) / (attScoreB + attScoreS + 1.0);
 
-        // 2. Hierarchical Kneser-Ney Sequence Smoothing (Integer bitmask + proper conditional denominator)
+        // 2. Hierarchical Kneser-Ney Sequence Smoothing (Regularized to curb tiny-sample 4-gram noise)
         const last = tokens[n - 1];
         let prevMatchBig = 0, prevMatchTotal = 0;
         for (let i = 0; i < n - 1; i++) {
@@ -651,9 +771,8 @@ export class PredictionEngine {
             }
 
             const total = bCount + sCount;
-            if (total >= (ord === 4 ? 3 : (ord === 3 ? 4 : (ord === 2 ? 6 : 8)))) {
-                const D = 0.75;
-                // Symmetric smoothed Kneser-Ney interpolation (sums to 1.0 for B+S)
+            if (total >= (ord === 4 ? 5 : (ord === 3 ? 7 : (ord === 2 ? 10 : 12)))) {
+                const D = 2.0;
                 knP = (bCount + D * continuationProb) / (total + D);
                 break;
             }
@@ -688,7 +807,7 @@ export class PredictionEngine {
             trendReason = "Single draw transition";
         }
 
-        // 4. Historical Pattern Assistance (Integer bitmask matching)
+        // 4. Historical Pattern Assistance (Integer bitmask matching + robust sample threshold)
         let histPatP = 0.5;
         let histPatReason = "Historical Pattern: Neutral baseline";
         let histFollowingDigits = [];
@@ -712,7 +831,7 @@ export class PredictionEngine {
             for (let i = 0; i <= n - len - 1; i++) {
                 if (winMask === needleMask) {
                     const age = n - 1 - (i + len);
-                    const w = Math.exp(-age / 240);
+                    const w = age < 256 ? patDecay[age] : Math.exp(-age / 240);
                     const nextTok = tokens[i + len];
                     digitCollector.push(digits[i + len]);
                     if (nextTok === 1) { b++; weightedB += w; }
@@ -722,8 +841,8 @@ export class PredictionEngine {
             }
 
             const tot = b + s;
-            if (tot >= 12) {
-                const p = (weightedB + 2.0) / (weightedB + weightedS + 4.0);
+            if (tot >= 15) {
+                const p = (weightedB + 4.0) / (weightedB + weightedS + 8.0);
                 if (Math.abs(p - 0.5) >= 0.05) {
                     histPatP = p;
                     matchedPatternName = needleStr;
@@ -759,8 +878,8 @@ export class PredictionEngine {
                     if (tokens[i + 2] === 1) triadMatchBig++; else triadMatchSmall++;
                 }
             }
-            if (triadMatchBig + triadMatchSmall >= 3) {
-                tripletP = (triadMatchBig + 2.0) / (triadMatchBig + triadMatchSmall + 4.0);
+            if (triadMatchBig + triadMatchSmall >= 4) {
+                tripletP = (triadMatchBig + 3.0) / (triadMatchBig + triadMatchSmall + 6.0);
             }
         }
         const markovP = 0.60 * tripletP + 0.40 * digitMarkovP;
@@ -793,12 +912,14 @@ export class PredictionEngine {
         const spectral = this._computeSpectralHarmonics(tokens);
         const spectralP = spectral.phaseBias;
 
-        // 9. Runs Martingale Submodel
+        // 9. Runs Martingale Submodel (smooth activation >= 1.15, cliff preserved at 1.65)
         const runsTest = this._computeRunsZStatistic(tokens.subarray(Math.max(0, n - 30)));
         let martingaleP = 0.50;
-        if (runsTest.nonRandom) {
-            if (runsTest.runsZ < -1.65) martingaleP = (last === 1) ? 0.62 : 0.38;
-            else if (runsTest.runsZ > 1.65) martingaleP = (last === 1) ? 0.38 : 0.62;
+        if (Math.abs(runsTest.runsZ) >= 1.15) {
+            const mag = Math.min(0.12, 0.05 + 0.07 * Math.min(1.0, (Math.abs(runsTest.runsZ) - 1.15) / 0.8));
+            martingaleP = (runsTest.runsZ < 0)
+                ? ((last === 1) ? 0.50 + mag : 0.50 - mag)
+                : ((last === 1) ? 0.50 - mag : 0.50 + mag);
         }
 
         // 10. Macro 20-20 Rhythm Layer
@@ -1192,14 +1313,18 @@ export class PredictionEngine {
                 }
             }
 
-            const sorted = Array.from(this.historyBuffer.values()).sort((a, b) => {
-                try {
-                    const aI = BigInt(a.issue_number);
-                    const bI = BigInt(b.issue_number);
-                    return aI > bI ? 1 : (aI < bI ? -1 : 0);
-                } catch (e) {
-                    return String(a.issue_number).localeCompare(String(b.issue_number));
+            const arr = Array.from(this.historyBuffer.values());
+            let isAsc = true;
+            for (let i = 1; i < arr.length; i++) {
+                const a = arr[i - 1].issue_number, b = arr[i].issue_number;
+                if (a.length > b.length || (a.length === b.length && a > b)) {
+                    isAsc = false;
+                    break;
                 }
+            }
+            const sorted = isAsc ? arr : arr.sort((a, b) => {
+                const ak = a.issue_number, bk = b.issue_number;
+                return ak.length !== bk.length ? (ak.length - bk.length) : (ak < bk ? -1 : (ak > bk ? 1 : 0));
             });
 
             this._cachedSortedBuffer = sorted;
@@ -1271,20 +1396,32 @@ export class PredictionEngine {
             };
         }
 
-        const tokens = validHistory.map(d => (d.actual_result || d.result_type).toLowerCase() === "big" ? 1 : 0);
-        const numSeq = validHistory
-            .map(h => h.actual_number)
-            .filter(n => n !== null && n !== undefined && !isNaN(n));
+        const fullBuffer = (this._cachedSortedBuffer && this._cachedSortedBuffer.length > 0)
+            ? this._cachedSortedBuffer
+            : validHistory;
+        const totalHistoryLen = fullBuffer.length;
+        const fullTokens = new Uint8Array(totalHistoryLen);
+        const fullNumSeq = new Uint8Array(totalHistoryLen);
+        for (let i = 0; i < totalHistoryLen; i++) {
+            const it = fullBuffer[i];
+            fullTokens[i] = (it.actual_result || it.result_type || "").toLowerCase() === "big" ? 1 : 0;
+            const dVal = (it.actual_number !== null && it.actual_number !== undefined && !isNaN(it.actual_number)) ? parseInt(it.actual_number, 10) : 4;
+            fullNumSeq[i] = Math.max(0, Math.min(9, dVal));
+        }
+
+        const vhOffset = Math.max(0, totalHistoryLen - validHistory.length);
+        const tokens = fullTokens.subarray(vhOffset);
+        const numSeq = fullNumSeq.subarray(vhOffset);
 
         const regimeCheck = this._regimeValidityCheck(tokens, numSeq);
         const changepoint = this._detectChangepoint(tokens, numSeq);
-        const runsTest = this._computeRunsZStatistic(tokens.slice(-30));
+        const runsTest = this._computeRunsZStatistic(tokens.subarray(Math.max(0, tokens.length - 30)));
         const spectral = this._computeSpectralHarmonics(tokens);
 
-        // Single-pass online hedge + Platt + Conformal risk calibration
-        this._updateDynamicSelfLearning(validHistory);
+        // Single-pass zero-allocation online hedge + Platt + Conformal risk calibration
+        this._updateDynamicSelfLearning(validHistory, tokens, numSeq);
 
-        const rawSub = this._computeRawSubmodels(validHistory);
+        const rawSub = this._computeRawSubmodelsTyped(tokens, numSeq);
 
         const subResults = [];
         for (const [name, tr] of Object.entries(this.modelTrackers)) {
@@ -1347,12 +1484,24 @@ export class PredictionEngine {
             is22Alt = (t0 === t2) && (t1 === t3) && (t0 !== t1);
         }
 
-        const recentNums = numSeq.slice(-20);
-        const counts = new Array(10).fill(0);
-        recentNums.forEach(n => { if (n >= 0 && n <= 9) counts[n]++; });
-        const probs = counts.filter(c => c > 0).map(c => c / (recentNums.length || 1));
-        const shannonEntropy = probs.length > 0 ? (-probs.reduce((sum, p) => sum + p * Math.log2(p), 0) / Math.log2(10)) : 1.0;
-        const permEntropy = this._calculatePermutationEntropy(numSeq.slice(-15));
+        const entStart = Math.max(0, numSeq.length - 20);
+        const entLen = numSeq.length - entStart;
+        const counts = new Uint8Array(10);
+        for (let i = entStart; i < numSeq.length; i++) {
+            const dv = numSeq[i];
+            if (dv <= 9) counts[dv]++;
+        }
+        let entropySum = 0;
+        if (entLen > 0) {
+            for (let d = 0; d < 10; d++) {
+                if (counts[d] > 0) {
+                    const p = counts[d] / entLen;
+                    entropySum -= p * Math.log2(p);
+                }
+            }
+        }
+        const shannonEntropy = entLen > 0 ? (entropySum / Math.log2(10)) : 1.0;
+        const permEntropy = this._calculatePermutationEntropy(numSeq.subarray(Math.max(0, numSeq.length - 15)));
 
         const rawEnsembleScore = this._evaluateMetaLearner(subResults, {
             shannonEntropy,
@@ -1369,30 +1518,19 @@ export class PredictionEngine {
         const calibratedP = this._plattCalibrate(rawEnsembleScore);
 
         // =========================================================================
-        // 1. THE OBSERVER: Deep Empirical Pattern Analysis across full buffer
+        // 1. THE OBSERVER: Fast Triangle-Pruned Holographic Pattern Analysis
         // =========================================================================
-        const fullBuffer = (this._cachedSortedBuffer && this._cachedSortedBuffer.length > 0)
-            ? this._cachedSortedBuffer
-            : validHistory;
-        const totalHistoryLen = fullBuffer.length;
-        const fullTokens = new Uint8Array(totalHistoryLen);
-        const fullNumSeq = new Uint8Array(totalHistoryLen);
-        for (let i = 0; i < totalHistoryLen; i++) {
-            const it = fullBuffer[i];
-            fullTokens[i] = (it.actual_result || it.result_type || "").toLowerCase() === "big" ? 1 : 0;
-            const dVal = (it.actual_number !== null && it.actual_number !== undefined && !isNaN(it.actual_number)) ? parseInt(it.actual_number, 10) : 4;
-            fullNumSeq[i] = Math.max(0, Math.min(9, dVal));
-        }
-
-        const lastNum = numSeq.length > 0 ? numSeq[numSeq.length - 1] : 4;
-        const prevNum = numSeq.length >= 2 ? numSeq[numSeq.length - 2] : lastNum;
-        const last5Nums = numSeq.slice(-5);
-        const s5 = last5Nums.reduce((a, b) => a + b, 0);
+        const nLen = numSeq.length;
+        const lastNum = nLen > 0 ? numSeq[nLen - 1] : 4;
+        const prevNum = nLen >= 2 ? numSeq[nLen - 2] : lastNum;
+        const last5Nums = numSeq.subarray(Math.max(0, nLen - 5));
+        let s5 = 0;
+        for (let i = 0; i < last5Nums.length; i++) s5 += last5Nums[i];
         const d5 = [
-            last5Nums[1] !== undefined ? last5Nums[1] - last5Nums[0] : 0,
-            last5Nums[2] !== undefined ? last5Nums[2] - last5Nums[1] : 0,
-            last5Nums[3] !== undefined ? last5Nums[3] - last5Nums[2] : 0,
-            last5Nums[4] !== undefined ? last5Nums[4] - last5Nums[3] : 0
+            last5Nums.length > 1 ? last5Nums[1] - last5Nums[0] : 0,
+            last5Nums.length > 2 ? last5Nums[2] - last5Nums[1] : 0,
+            last5Nums.length > 3 ? last5Nums[3] - last5Nums[2] : 0,
+            last5Nums.length > 4 ? last5Nums[4] - last5Nums[3] : 0
         ];
 
         // 1A. Symmetric Cluster Deficit / Surplus Pattern (E[S5] = 22.5)
@@ -1402,17 +1540,36 @@ export class PredictionEngine {
         else if (s5 >= 32) clusterLogit = -0.18;
         else if (s5 >= 28) clusterLogit = -0.09;
 
-        // 1B. Multi-Scale Holographic Historical Pattern Matching across full buffer
+        // 1B. Multi-Scale Holographic Historical Pattern Matching across up to 3,000 rounds
+        const { holoDecay, w5Lut, w3Lut } = PredictionEngine._luts;
         let wBig5 = 0, wSmall5 = 0, matchCount5 = 0;
         let wBig3 = 0, wSmall3 = 0, matchCount3 = 0;
-        const empiricalDigitScores = new Array(10).fill(0);
-        const markovDigitTransitions = new Array(10).fill(0);
+        const empiricalDigitScores = new Float64Array(10);
+        const markovDigitTransitions = new Uint16Array(10);
         let markovFollowBig = 0, markovFollowSmall = 0;
         const scanDepth = Math.min(3000, totalHistoryLen);
         const startScan = Math.max(0, totalHistoryLen - scanDepth);
 
-        const last3Nums = numSeq.slice(-3);
-        const s3 = last3Nums.reduce((a, b) => a + b, 0);
+        const last3Nums = numSeq.subarray(Math.max(0, nLen - 3));
+        let s3 = 0;
+        for (let i = 0; i < last3Nums.length; i++) s3 += last3Nums[i];
+
+        const has5 = last5Nums.length === 5 && startScan <= totalHistoryLen - 6;
+        const has3 = last3Nums.length === 3 && startScan <= totalHistoryLen - 4;
+        const n0 = has5 ? last5Nums[0] : 0, n1 = has5 ? last5Nums[1] : 0, n2 = has5 ? last5Nums[2] : 0, n3 = has5 ? last5Nums[3] : 0, n4 = has5 ? last5Nums[4] : 0;
+        const m0 = has3 ? last3Nums[0] : 0, m1 = has3 ? last3Nums[1] : 0, m2 = has3 ? last3Nums[2] : 0;
+
+        let rollSum5 = 0;
+        if (has5) {
+            for (let k = 0; k < 5; k++) rollSum5 += fullNumSeq[startScan + k];
+        }
+        let rollSum3 = 0;
+        if (has3) {
+            for (let k = 0; k < 3; k++) rollSum3 += fullNumSeq[startScan + k];
+        }
+
+        const limit5 = totalHistoryLen - 6;
+        const limit3 = totalHistoryLen - 4;
 
         for (let j = startScan; j <= totalHistoryLen - 2; j++) {
             const curDig = fullNumSeq[j];
@@ -1421,50 +1578,52 @@ export class PredictionEngine {
 
             if (curDig === lastNum) {
                 if (nextTok === 1) markovFollowBig++; else markovFollowSmall++;
-                if (nextDig >= 0 && nextDig <= 9) markovDigitTransitions[nextDig]++;
+                if (nextDig <= 9) markovDigitTransitions[nextDig]++;
             }
 
-            if (j <= totalHistoryLen - 6 && last5Nums.length === 5) {
-                let dist5 = 0;
-                let sum5Window = 0;
-                for (let k = 0; k < 5; k++) {
-                    dist5 += Math.abs(fullNumSeq[j + k] - last5Nums[k]);
-                    sum5Window += fullNumSeq[j + k];
-                }
-                const sumDiff5 = Math.abs(sum5Window - s5);
+            if (has5 && j <= limit5) {
+                if (j > startScan) rollSum5 += fullNumSeq[j + 4] - fullNumSeq[j - 1];
+                const sumDiff5 = rollSum5 > s5 ? (rollSum5 - s5) : (s5 - rollSum5);
+                if (sumDiff5 <= 8) {
+                    const da = fullNumSeq[j] - n0;
+                    const db = fullNumSeq[j + 1] - n1;
+                    const dc = fullNumSeq[j + 2] - n2;
+                    const dd = fullNumSeq[j + 3] - n3;
+                    const de = fullNumSeq[j + 4] - n4;
+                    const dist5 = (da < 0 ? -da : da) + (db < 0 ? -db : db) + (dc < 0 ? -dc : dc) + (dd < 0 ? -dd : dd) + (de < 0 ? -de : de);
+                    if (dist5 <= 6 || (sumDiff5 <= 3 && dist5 <= 8)) {
+                        const outcomeTok = fullTokens[j + 5];
+                        const outcomeDig = fullNumSeq[j + 5];
+                        const age = totalHistoryLen - 1 - (j + 5);
+                        const decay = age < 3005 ? holoDecay[age] : Math.exp(-age / 1500);
+                        const simW5 = w5Lut[(dist5 << 4) + sumDiff5] * decay;
 
-                if (dist5 <= 6 || (sumDiff5 <= 3 && dist5 <= 8)) {
-                    const outcomeTok = fullTokens[j + 5];
-                    const outcomeDig = fullNumSeq[j + 5];
-                    const age = totalHistoryLen - 1 - (j + 5);
-                    const decay = Math.exp(-age / 1500);
-                    const simW5 = Math.exp(-dist5 / 3.2) * Math.exp(-sumDiff5 / 4.5) * decay;
-
-                    if (outcomeTok === 1) wBig5 += simW5; else wSmall5 += simW5;
-                    if (outcomeDig >= 0 && outcomeDig <= 9) empiricalDigitScores[outcomeDig] += 0.65 * simW5;
-                    matchCount5++;
+                        if (outcomeTok === 1) wBig5 += simW5; else wSmall5 += simW5;
+                        if (outcomeDig <= 9) empiricalDigitScores[outcomeDig] += 0.65 * simW5;
+                        matchCount5++;
+                    }
                 }
             }
 
-            if (j <= totalHistoryLen - 4 && last3Nums.length === 3) {
-                let dist3 = 0;
-                let sum3Window = 0;
-                for (let k = 0; k < 3; k++) {
-                    dist3 += Math.abs(fullNumSeq[j + k] - last3Nums[k]);
-                    sum3Window += fullNumSeq[j + k];
-                }
-                const sumDiff3 = Math.abs(sum3Window - s3);
+            if (has3 && j <= limit3) {
+                if (j > startScan) rollSum3 += fullNumSeq[j + 2] - fullNumSeq[j - 1];
+                const sumDiff3 = rollSum3 > s3 ? (rollSum3 - s3) : (s3 - rollSum3);
+                if (sumDiff3 <= 5) {
+                    const da = fullNumSeq[j] - m0;
+                    const db = fullNumSeq[j + 1] - m1;
+                    const dc = fullNumSeq[j + 2] - m2;
+                    const dist3 = (da < 0 ? -da : da) + (db < 0 ? -db : db) + (dc < 0 ? -dc : dc);
+                    if (dist3 <= 3 || (sumDiff3 <= 2 && dist3 <= 5)) {
+                        const outcomeTok = fullTokens[j + 3];
+                        const outcomeDig = fullNumSeq[j + 3];
+                        const age = totalHistoryLen - 1 - (j + 3);
+                        const decay = age < 3005 ? holoDecay[age] : Math.exp(-age / 1500);
+                        const simW3 = w3Lut[(dist3 << 3) + sumDiff3] * decay;
 
-                if (dist3 <= 3 || (sumDiff3 <= 2 && dist3 <= 5)) {
-                    const outcomeTok = fullTokens[j + 3];
-                    const outcomeDig = fullNumSeq[j + 3];
-                    const age = totalHistoryLen - 1 - (j + 3);
-                    const decay = Math.exp(-age / 1500);
-                    const simW3 = Math.exp(-dist3 / 2.2) * Math.exp(-sumDiff3 / 3.0) * decay;
-
-                    if (outcomeTok === 1) wBig3 += simW3; else wSmall3 += simW3;
-                    if (outcomeDig >= 0 && outcomeDig <= 9) empiricalDigitScores[outcomeDig] += 0.35 * simW3;
-                    matchCount3++;
+                        if (outcomeTok === 1) wBig3 += simW3; else wSmall3 += simW3;
+                        if (outcomeDig <= 9) empiricalDigitScores[outcomeDig] += 0.35 * simW3;
+                        matchCount3++;
+                    }
                 }
             }
         }

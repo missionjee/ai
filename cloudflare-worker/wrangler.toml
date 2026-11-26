@@ -7,7 +7,7 @@ account_id = "9f1d5146599a2fd1b60c9ea1f8dc70fa"
 mode = "smart"
 
 [vars]
-RELAY_DRAW_URL = "https://ai-zeta-one-46.vercel.app/api/draw"
+RELAY_DRAW_URL = "https://hirotoai.vercel.app/api/draw"
 
 [triggers]
 crons = ["* * * * *"]

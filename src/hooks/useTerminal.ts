@@ -9,7 +9,7 @@ import { PeriodHelper } from '@/engine/periodHelper'
 import { SoundFx } from '@/engine/soundFx'
 import { PredictionEngine } from '@/engine/PredictionEngine'
 import { supabaseClient } from '@/services/supabase'
-import type { AppState, FilterType, HistoryEntry, PredictionResult, SignalTier } from '@/types'
+import type { AppState, FilterType, GlobalSignal, HistoryEntry, PredictionResult, SignalTier } from '@/types'
 
 const API_LATEST = 'https://draw.ar-lottery01.com/WinGo/WinGo_1M/GetHistoryIssuePage.json'
 const RELAY_ENDPOINTS = ['/api/draw']
@@ -117,6 +117,14 @@ export function useTerminal() {
   const [soundEnabled, setSoundEnabled] = useState(sound.enabled)
   const [deferredPwaPrompt, setDeferredPwaPrompt] = useState<BeforeInstallPromptEvent | null>(null)
 
+  const engineRef = useRef<PredictionEngine | null>(null)
+  const settledIssuesRef = useRef<Set<string>>(new Set())
+  const lastCloudSyncRef = useRef<{ timestamp: number; period: string; rows: GlobalSignal[] }>({
+    timestamp: 0,
+    period: '',
+    rows: [],
+  })
+  const lastSavedSigRef = useRef<string>('')
   const syncInProgressRef = useRef(false)
   const lastResolvedIssueRef = useRef<string | null>(null)
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -163,7 +171,25 @@ export function useTerminal() {
 
     try {
       const localHistory = loadHistory()
-      const { data: remoteData, isLive } = await fetchRemoteData()
+      const utcNowPeriod = PeriodHelper.getCurrentPeriod()
+      const nowMs = Date.now()
+      const shouldRefreshCloud =
+        lastCloudSyncRef.current.period !== utcNowPeriod ||
+        nowMs - lastCloudSyncRef.current.timestamp > 12000 ||
+        lastCloudSyncRef.current.rows.length === 0
+
+      const [{ data: remoteData, isLive }, fetchedCloud] = await Promise.all([
+        fetchRemoteData(),
+        shouldRefreshCloud
+          ? supabaseClient.getRecentGlobalSignals(120).catch(() => null)
+          : Promise.resolve(lastCloudSyncRef.current.rows),
+      ])
+
+      const cloudRefreshed = Boolean(shouldRefreshCloud && Array.isArray(fetchedCloud))
+      const cloudHistory = Array.isArray(fetchedCloud) ? fetchedCloud : lastCloudSyncRef.current.rows
+      if (shouldRefreshCloud && Array.isArray(fetchedCloud) && fetchedCloud.length > 0) {
+        lastCloudSyncRef.current = { timestamp: Date.now(), period: utcNowPeriod, rows: fetchedCloud }
+      }
 
       const historyMap = new Map<string, HistoryEntry>()
       localHistory.forEach(item => {
@@ -171,58 +197,56 @@ export function useTerminal() {
       })
 
       // Hydrate recent authoritative historical dataset from Supabase global_signals
-      try {
-        const cloudHistory = await supabaseClient.getRecentGlobalSignals(120)
-        if (Array.isArray(cloudHistory)) {
-          cloudHistory.forEach(s => {
-            if (s?.issue_number) {
-              const k = String(s.issue_number).trim()
-              const existing = historyMap.get(k)
-              const rawDigits = s.lucky_digits || (s as any).luckyDigits || (existing ? existing.lucky_digits : null)
-              const mappedDigits = rawDigits ? ensureLuckyDigits(rawDigits, s.predicted_type) : null
-              
-              const num = (s.actual_number !== undefined && s.actual_number !== null && !isNaN(Number(s.actual_number)))
-                ? Number(s.actual_number)
-                : (existing?.actual_number !== undefined && existing?.actual_number !== null ? Number(existing.actual_number) : null)
-              const resType = num !== null
-                ? (num >= 5 ? 'big' : 'small')
-                : (s.actual_result ? String(s.actual_result).toLowerCase() : (existing?.actual_result ? String(existing.actual_result).toLowerCase() : null))
-
-              const cloudIsSniper = s.is_sniper !== undefined ? !!s.is_sniper : (s.tier === 'SNIPER' || !!existing?.isSniper || !!existing?.is_sniper)
-              const cloudRecoveryLevel = s.recovery_level || (s as any).recoveryLevel || existing?.recovery_level || existing?.recoveryLevel || 1
-              const cloudTier = s.tier || existing?.tier || (s.stake_units === '0U' ? 'PASS' : (cloudRecoveryLevel === 3 ? 'MAX-COVER-L3' : (cloudRecoveryLevel === 2 ? 'RECOVERY-L2' : (cloudIsSniper ? 'SNIPER' : 'STANDARD'))))
-              const cloudStake = s.stake_units || existing?.stake_units || existing?.recommendedStake || (cloudTier === 'PASS' ? '0U' : (cloudTier === 'MAX-COVER-L3' ? '4U' : ((cloudTier === 'RECOVERY-L2' || cloudIsSniper) ? '2U' : '1U')))
-
-              historyMap.set(k, {
-                issue_number: k,
-                actual_result: resType,
-                actual_number: num,
-                predicted_type: (s.predicted_type as 'BIG' | 'SMALL') || (existing ? existing.predicted_type : null),
-                prediction_confidence: s.confidence || (existing ? existing.prediction_confidence : null),
-                lucky_digits: mappedDigits,
-                status: s.status || existing?.status || 'CLEARED',
-                strategy: s.strategy || existing?.strategy || (cloudIsSniper ? 'Ultra-Sniper Holographic Stacker' : 'ASTRA PRO v6.0 Holographic Stacker'),
-                reason: s.reason || existing?.reason || null,
-                tier: cloudTier,
-                is_sniper: cloudIsSniper,
-                isSniper: cloudIsSniper,
-                recommendedStake: cloudStake,
-                stake_units: cloudStake,
-                recovery_level: cloudRecoveryLevel,
-                recoveryLevel: cloudRecoveryLevel,
-              })
+      if (Array.isArray(cloudHistory)) {
+        cloudHistory.forEach(s => {
+          if (s?.issue_number) {
+            const k = String(s.issue_number).trim()
+            if (s.actual_number !== undefined && s.actual_number !== null && !isNaN(Number(s.actual_number))) {
+              settledIssuesRef.current.add(k)
             }
-          })
-        }
-      } catch { /* noop */ }
+            const existing = historyMap.get(k)
+            const rawDigits = s.lucky_digits || (s as any).luckyDigits || (existing ? existing.lucky_digits : null)
+            const mappedDigits = rawDigits ? ensureLuckyDigits(rawDigits, s.predicted_type) : null
+
+            const num = (s.actual_number !== undefined && s.actual_number !== null && !isNaN(Number(s.actual_number)))
+              ? Number(s.actual_number)
+              : (existing?.actual_number !== undefined && existing?.actual_number !== null ? Number(existing.actual_number) : null)
+            const resType = num !== null
+              ? (num >= 5 ? 'big' : 'small')
+              : (s.actual_result ? String(s.actual_result).toLowerCase() : (existing?.actual_result ? String(existing.actual_result).toLowerCase() : null))
+
+            const cloudIsSniper = s.is_sniper !== undefined ? !!s.is_sniper : (s.tier === 'SNIPER' || !!existing?.isSniper || !!existing?.is_sniper)
+            const cloudRecoveryLevel = s.recovery_level || (s as any).recoveryLevel || existing?.recovery_level || existing?.recoveryLevel || 1
+            const cloudTier = s.tier || existing?.tier || (s.stake_units === '0U' ? 'PASS' : (cloudRecoveryLevel === 3 ? 'MAX-COVER-L3' : (cloudRecoveryLevel === 2 ? 'RECOVERY-L2' : (cloudIsSniper ? 'SNIPER' : 'STANDARD'))))
+            const cloudStake = s.stake_units || existing?.stake_units || existing?.recommendedStake || (cloudTier === 'PASS' ? '0U' : (cloudTier === 'MAX-COVER-L3' ? '4U' : ((cloudTier === 'RECOVERY-L2' || cloudIsSniper) ? '2U' : '1U')))
+
+            historyMap.set(k, {
+              issue_number: k,
+              actual_result: resType,
+              actual_number: num,
+              predicted_type: (s.predicted_type as 'BIG' | 'SMALL') || (existing ? existing.predicted_type : null),
+              prediction_confidence: s.confidence || (existing ? existing.prediction_confidence : null),
+              lucky_digits: mappedDigits,
+              status: s.status || existing?.status || 'CLEARED',
+              strategy: s.strategy || existing?.strategy || (cloudIsSniper ? 'Ultra-Sniper Holographic Stacker' : 'ASTRA PRO v6.0 Holographic Stacker'),
+              reason: s.reason || existing?.reason || null,
+              tier: cloudTier,
+              is_sniper: cloudIsSniper,
+              isSniper: cloudIsSniper,
+              recommendedStake: cloudStake,
+              stake_units: cloudStake,
+              recovery_level: cloudRecoveryLevel,
+              recoveryLevel: cloudRecoveryLevel,
+            })
+          }
+        })
+      }
 
       let newlySettled = false
       let latestSettledIssue: string | null = null
 
       if (remoteData && remoteData.length > 0) {
-        // Keep Supabase updated with settled draw numbers and outcomes
-        supabaseClient.settlePastDrawsInSupabase(remoteData).catch(() => {})
-
+        const unsettleDraws: HistoryEntry[] = []
         remoteData.forEach((item: any) => {
           if (!item.issue_number) return
           const k = String(item.issue_number).trim()
@@ -233,14 +257,17 @@ export function useTerminal() {
               : null
           const actualType = num !== null ? (num >= 5 ? 'big' : 'small') : (rawType ? String(rawType).toLowerCase() : null)
 
+          if (actualType && !settledIssuesRef.current.has(k)) {
+            settledIssuesRef.current.add(k)
+            unsettleDraws.push({ ...item, issue_number: k, actual_number: num, actual_result: actualType })
+          }
+
           // Track latest settled issue number across remote items
           if (!latestSettledIssue) {
             latestSettledIssue = k
           } else {
-            try {
-              if (BigInt(k) > BigInt(latestSettledIssue)) latestSettledIssue = k
-            } catch {
-              if (k.localeCompare(latestSettledIssue) > 0) latestSettledIssue = k
+            if (k.length > latestSettledIssue.length || (k.length === latestSettledIssue.length && k > latestSettledIssue)) {
+              latestSettledIssue = k
             }
           }
 
@@ -263,10 +290,19 @@ export function useTerminal() {
             newlySettled = true
           }
         })
+
+        // Only send settle PATCHes to Supabase for newly discovered settled draws
+        if (unsettleDraws.length > 0) {
+          supabaseClient.settlePastDrawsInSupabase(unsettleDraws).catch(() => {})
+          if (settledIssuesRef.current.size > 400) {
+            const keys = Array.from(settledIssuesRef.current)
+            for (let idx = 0; idx < keys.length - 200; idx++) settledIssuesRef.current.delete(keys[idx])
+          }
+        }
       }
 
       // Synchronize Target Period monotonically (never jumps backwards to cause duplicate charges)
-      const utcCurrentPeriod = PeriodHelper.getCurrentPeriod()
+      const utcCurrentPeriod = utcNowPeriod
       const candidateNextPeriod = latestSettledIssue
         ? PeriodHelper.getNextPeriod(latestSettledIssue)
         : utcCurrentPeriod
@@ -279,13 +315,8 @@ export function useTerminal() {
       const previousPeriod = latestSettledIssue || PeriodHelper.getPreviousPeriod()
 
       const sortedHistory = Array.from(historyMap.values()).sort((a, b) => {
-        try {
-          const aI = BigInt(a.issue_number),
-            bI = BigInt(b.issue_number)
-          return aI > bI ? -1 : aI < bI ? 1 : 0
-        } catch {
-          return b.issue_number.localeCompare(a.issue_number)
-        }
+        const ak = a.issue_number, bk = b.issue_number
+        return ak.length !== bk.length ? (bk.length - ak.length) : (bk < ak ? -1 : (bk > ak ? 1 : 0))
       })
 
       // Strictly completed draws only (guarantees draw history table is free of ghost rows)
@@ -295,7 +326,7 @@ export function useTerminal() {
         return hasNum || hasRes
       })
 
-      const engine = new PredictionEngine()
+      const engine = engineRef.current ?? (engineRef.current = new PredictionEngine())
 
       // Canonicalize actual results & chronologically backfill recent missing historical signals
       const backfillLimit = Math.min(30, resolvedHistory.length)
@@ -521,8 +552,13 @@ export function useTerminal() {
         }
       }
 
-      // Save exclusively resolved settled draws to localStorage cache
-      saveHistory(resolvedHistory)
+      // Save exclusively resolved settled draws to localStorage cache (skip redundant writes)
+      const topResolved = resolvedHistory[0]
+      const savedSig = `${resolvedHistory.length}:${topResolved?.issue_number || ''}:${topResolved?.actual_number ?? ''}:${topResolved?.predicted_type || ''}:${currentTargetPeriod}`
+      if (lastSavedSigRef.current !== savedSig) {
+        lastSavedSigRef.current = savedSig
+        saveHistory(resolvedHistory)
+      }
 
       const finalTokens = supabaseClient.getTokenBalance()
       const streak = calculateStreak(resolvedHistory)
@@ -559,6 +595,21 @@ export function useTerminal() {
           }
         }
 
+        const nextLastSettled = isPreviousSettled ? previousPeriod : prev.lastSettledPeriod
+        if (
+          !newlySettled &&
+          !cloudRefreshed &&
+          prev.targetPeriod === currentTargetPeriod &&
+          prev.prediction === finalPrediction &&
+          prev.stats.streak === streak &&
+          prev.tokensBalance === finalTokens &&
+          prev.isLiveFeed === isLive &&
+          prev.isResolving === isResolvingNow &&
+          prev.lastSettledPeriod === nextLastSettled
+        ) {
+          return prev
+        }
+
         return {
           ...prev,
           targetPeriod: currentTargetPeriod,
@@ -568,7 +619,7 @@ export function useTerminal() {
           tokensBalance: finalTokens,
           isLiveFeed: isLive,
           isResolving: isResolvingNow,
-          lastSettledPeriod: isPreviousSettled ? previousPeriod : prev.lastSettledPeriod,
+          lastSettledPeriod: nextLastSettled,
         }
       })
     } finally {
