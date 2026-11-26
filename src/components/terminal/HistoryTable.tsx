@@ -3,7 +3,7 @@
  * and authentic quantum styling matching demo.html.
  */
 
-import { memo, useMemo } from 'react'
+import { memo, useMemo, useRef, useEffect } from 'react'
 import { cn } from '@/lib/utils'
 import { PeriodHelper } from '@/engine/periodHelper'
 import type { FilterType, HistoryEntry } from '@/types'
@@ -92,6 +92,17 @@ export const HistoryTable = memo(function HistoryTable({ history, activeFilter, 
     return resolvedList.slice(0, 30)
   }, [resolvedList, activeFilter])
 
+  // Track top issue to flash new rows
+  const prevTopIssueRef = useRef<string | null>(null)
+  const newTopIssue = items[0]?.issue_number ?? null
+  const isNewEntry = newTopIssue !== null && newTopIssue !== prevTopIssueRef.current
+
+  useEffect(() => {
+    if (newTopIssue !== null) {
+      prevTopIssueRef.current = newTopIssue
+    }
+  }, [newTopIssue])
+
 
   const emptyMsg =
     activeFilter === 'ALL'
@@ -156,7 +167,7 @@ export const HistoryTable = memo(function HistoryTable({ history, activeFilter, 
                 const isWin = !passFlag && (predType === 'BIG' || predType === 'SMALL') && actualType && predType === actualType
 
                 return (
-                  <tr key={item.issue_number || idx} className={cn(isWin && 'row-win')}>
+                  <tr key={item.issue_number || idx} className={cn(isWin && 'row-win', idx === 0 && isNewEntry && 'row-new')}>
                     <td className="col-period">
                       {period4}
                     </td>

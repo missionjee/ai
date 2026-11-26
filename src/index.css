@@ -409,18 +409,29 @@
   }
 
   .status-pill .pulse-dot {
-    width: 6px;
-    height: 6px;
+    width: 7px;
+    height: 7px;
     border-radius: 50%;
     background: currentColor;
-    box-shadow: 0 0 6px currentColor;
-    animation: beaconPulse 1.8s infinite;
+    box-shadow: 0 0 8px currentColor;
+    animation: beaconPulse 1.1s infinite;
   }
 
   @keyframes beaconPulse {
     0% { transform: scale(0.95); opacity: 0.8; }
     50% { transform: scale(1.3); opacity: 1; filter: drop-shadow(0 0 4px currentColor); }
     100% { transform: scale(0.95); opacity: 0.8; }
+  }
+
+  /* New-row slide-in flash for history updates */
+  @keyframes rowFlash {
+    0%   { background: rgba(0, 255, 204, 0.12); transform: translateX(-4px); opacity: 0.6; }
+    30%  { background: rgba(0, 255, 204, 0.08); transform: translateX(0); opacity: 1; }
+    100% { background: transparent; transform: translateX(0); opacity: 1; }
+  }
+
+  .history-table tbody tr.row-new td {
+    animation: rowFlash 0.55s ease-out forwards;
   }
 
   /* 2. Metric Boxes */
@@ -991,7 +1002,8 @@
   }
 
   .history-table tbody tr.row-win td {
-    background: var(--table-win-bg);
+    background: rgba(16, 185, 129, 0.05);
+    border-left: 2px solid rgba(16, 185, 129, 0.3);
   }
 
   .col-period {
@@ -1027,14 +1039,17 @@
 
   .table-signal-badge.BIG {
     color: var(--crimson-signal);
+    text-shadow: 0 0 10px rgba(251, 113, 133, 0.4);
   }
 
   .table-signal-badge.SMALL {
     color: var(--cobalt-signal);
+    text-shadow: 0 0 10px rgba(56, 189, 248, 0.4);
   }
 
   .table-signal-badge.PASS {
     color: var(--text-muted);
+    opacity: 0.75;
   }
 
   .result-group {
@@ -1070,22 +1085,26 @@
   }
 
   .outcome-pill.WIN {
-    background: rgba(16, 185, 129, 0.15);
-    border: 1px solid #059669;
-    color: #10b981;
+    background: rgba(16, 185, 129, 0.18);
+    border: 1px solid rgba(16, 185, 129, 0.5);
+    color: #34d399;
+    box-shadow: 0 0 8px rgba(16, 185, 129, 0.2);
+    font-weight: 900;
   }
 
   .outcome-pill.LOSS {
-    background: rgba(225, 29, 72, 0.14);
-    border: 1px solid #be123c;
-    color: #fda4af;
+    background: rgba(225, 29, 72, 0.16);
+    border: 1px solid rgba(225, 29, 72, 0.4);
+    color: #fb7185;
+    font-weight: 900;
   }
 
   .outcome-pill.PENDING,
   .outcome-pill.PASS {
-    background: var(--pill-bg);
-    border: 1px solid var(--border-edge);
+    background: rgba(100, 116, 139, 0.1);
+    border: 1px solid rgba(100, 116, 139, 0.2);
     color: var(--text-muted);
+    font-weight: 700;
   }
 
   /* 5. PWA Install & System Footer */

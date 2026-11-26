@@ -180,10 +180,14 @@ export function useTerminal() {
       const localHistory = loadHistory()
       const utcNowPeriod = PeriodHelper.getCurrentPeriod()
       const nowMs = Date.now()
+      // Refresh cloud if: period changed, stale >5s, empty, or a pending row detected (new settlement)
+      const hasNewSettlement = lastCloudSyncRef.current.rows.length > 0 &&
+        lastCloudSyncRef.current.rows.some(r => r.actual_number === null && r.actual_result === null)
       const shouldRefreshCloud =
         lastCloudSyncRef.current.period !== utcNowPeriod ||
-        nowMs - lastCloudSyncRef.current.timestamp > 12000 ||
-        lastCloudSyncRef.current.rows.length === 0
+        nowMs - lastCloudSyncRef.current.timestamp > 5000 ||
+        lastCloudSyncRef.current.rows.length === 0 ||
+        hasNewSettlement
 
       const [{ data: remoteData, isLive }, fetchedCloud] = await Promise.all([
         fetchRemoteData(),
@@ -619,15 +623,15 @@ export function useTerminal() {
       if (secondOfMinute !== lastCheckedSecond) {
         lastCheckedSecond = secondOfMinute
 
-        // Fast resolution polling: between :00 and :15 seconds of the minute,
-        // poll aggressively every 1-2 seconds until the draw settles.
-        if (secondOfMinute <= 15) {
+        // Fast resolution polling: between :00 and :20 seconds of the minute,
+        // poll aggressively every 1 second until the draw settles.
+        if (secondOfMinute <= 20) {
           syncCycle()
         }
-        // Background heartbeat checks every 10 seconds for the remainder of the minute
-        else if (secondOfMinute % 10 === 0) {
+        // Background heartbeat checks every 5 seconds for the remainder of the minute
+        else if (secondOfMinute % 5 === 0) {
           syncCycle()
-          supabaseClient.verifyDeviceSession()
+          if (secondOfMinute % 30 === 0) supabaseClient.verifyDeviceSession()
         }
       }
     }, 250)
