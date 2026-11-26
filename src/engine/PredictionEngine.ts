@@ -1,12 +1,10 @@
 /**
- * HIROTO AI — Quantum Prediction Engine (TypeScript GPT 6 ASTRA Ultra)
+ * HIROTO AI — Quantum Prediction Engine (TypeScript ASTRA PRO v6.1 Unified Core)
  *
- * Concentrated 3-Tier Architecture:
- * 1. The Observer: Settled outcome result analysis, deep 5-round number pattern mining across 5k Supabase buffer,
- *    S5 cluster deficit/surplus, exponential time-decayed historical matching, streak rhythm & alternation dynamics.
- * 2. The Meta Learner: Rolling performance tracking, anti-collinear mean-reversion clamping,
- *    Dragon Momentum Protocol, and Anti-Sticky Circuit Breaker (Zero Loop Lock).
- * 3. The Last Decisions Model: Executive 100% actionable Zero-HOLD decision with dynamic empirical lucky digits.
+ * Concentrated 3-Tier Architecture (100% Parity with engine.js & Cloudflare Worker):
+ * 1. Finite-sample corrected Hurst Exponent, Lag-k ACF & Wald-Wolfowitz Runs Regime Detection
+ * 2. 13 Fast Bitmask-Accelerated Statistical Submodels (Unbiased, Symmetric, Zero-Allocation)
+ * 3. Single-Pass Multi-Horizon Hedge + Sparse MoE Router + Online Platt Calibrator + Conformal Risk Gator
  */
 
 import type {
@@ -30,7 +28,8 @@ export class ConformalRiskGator {
   }
 
   recordSettlement(predictedProb: number, isWin: boolean): void {
-    const score = isWin ? (1.0 - predictedProb) : predictedProb
+    const p = Math.max(0.01, Math.min(0.99, predictedProb))
+    const score = isWin ? (1.0 - p) : p
     this.nonConformityScores.push(score)
     if (this.nonConformityScores.length > this.windowSize) {
       this.nonConformityScores.shift()
@@ -53,8 +52,8 @@ export class ConformalRiskGator {
     if (shannonEntropy > regimeEntropyThreshold) {
       return {
         isGated: false,
-        nonConformityScore: currentScore,
-        calibratedThreshold: tau,
+        nonConformityScore: parseFloat(currentScore.toFixed(4)),
+        calibratedThreshold: parseFloat(tau.toFixed(4)),
         empiricalRiskBound: this.alpha,
         rejectionReason: `Elevated informational entropy (${shannonEntropy.toFixed(3)} > ${regimeEntropyThreshold.toFixed(2)})`
       }
@@ -63,8 +62,8 @@ export class ConformalRiskGator {
     if (hurstExponent >= 0.48 && hurstExponent <= 0.52) {
       return {
         isGated: false,
-        nonConformityScore: currentScore,
-        calibratedThreshold: tau,
+        nonConformityScore: parseFloat(currentScore.toFixed(4)),
+        calibratedThreshold: parseFloat(tau.toFixed(4)),
         empiricalRiskBound: this.alpha,
         rejectionReason: `White noise regime (Hurst ${hurstExponent.toFixed(2)} in neutral band)`
       }
@@ -182,24 +181,28 @@ export class MultiHorizonHedgeTracker {
   horizons = {
     micro: { depth: 8, eta: 0.20, weight: 0.50 },
     meso: { depth: 24, eta: 0.10, weight: 0.35 },
-    macro: { depth: 60, eta: 0.04, weight: 0.15 }
+    macro: { depth: 48, eta: 0.04, weight: 0.15 }
   }
 
   evaluateTrackers(
     validHistory: any[],
     rawSubmodelComputeFn: (hist: any[]) => RawSubmodels,
-    currentTrackers: ModelTrackers
+    currentTrackers: ModelTrackers,
+    onStep?: (k: number, subHist: any[], preds: RawSubmodels, actual: number) => void
   ): ModelTrackers {
     if (!validHistory || validHistory.length < 3) return currentTrackers
 
     const submodelNames = Object.keys(currentTrackers)
     const results: Record<string, { hits: number; total: number; brierMicro: number; brierMeso: number; brierMacro: number }> = {}
-    submodelNames.forEach(name => {
+    for (const name of submodelNames) {
       results[name] = { hits: 0, total: 0, brierMicro: 0, brierMeso: 0, brierMacro: 0 }
-    })
+    }
 
-    const maxDepth = Math.min(60, validHistory.length - 1)
-    for (let k = 1; k <= maxDepth; k++) {
+    const maxDepth = Math.min(this.horizons.macro.depth, validHistory.length - 1)
+    const microDen = Math.min(this.horizons.micro.depth, maxDepth)
+    const mesoDen = Math.min(this.horizons.meso.depth, maxDepth)
+
+    for (let k = maxDepth; k >= 1; k--) {
       const targetIdx = validHistory.length - k
       const subHist = validHistory.slice(0, targetIdx)
       const actualItem = validHistory[targetIdx]
@@ -210,14 +213,19 @@ export class MultiHorizonHedgeTracker {
         if (!preds[name]) continue
         const p = preds[name]!.prob
         const predToken = preds[name]!.predToken
-        const brier = Math.pow(p - actual, 2)
+        const brier = (p - actual) * (p - actual)
 
-        if (k <= this.horizons.micro.depth) results[name].brierMicro += brier / this.horizons.micro.depth
-        if (k <= this.horizons.meso.depth) results[name].brierMeso += brier / Math.min(this.horizons.meso.depth, maxDepth)
-        if (k <= this.horizons.macro.depth) results[name].brierMacro += brier / maxDepth
+        if (k <= this.horizons.micro.depth) results[name].brierMicro += brier / microDen
+        if (k <= this.horizons.meso.depth) results[name].brierMeso += brier / mesoDen
+        results[name].brierMacro += brier / maxDepth
 
         results[name].total++
-        if (predToken === actual) results[name].hits++
+        if (Math.abs(p - 0.50) < 1e-4) results[name].hits += 0.5
+        else if (predToken === actual) results[name].hits++
+      }
+
+      if (onStep) {
+        onStep(k, subHist, preds, actual)
       }
     }
 
@@ -234,13 +242,13 @@ export class MultiHorizonHedgeTracker {
       let hedgeWeight = Math.exp(-1.5 * blendedLoss) * 2.2
       let inverted = false
 
-      if (acc <= 0.38) {
+      if (acc <= 0.34 && tr.total >= 25) {
         inverted = true
-        hedgeWeight = 1.85
+        hedgeWeight = 1.15
       } else if (acc >= 0.56) {
         hedgeWeight *= 1.35
       } else if (acc < 0.48) {
-        hedgeWeight *= 0.55
+        hedgeWeight *= 0.65
       }
 
       updated[name] = {
@@ -267,7 +275,7 @@ export class SparseMoERouter {
   route(context: { hurstH: number; curStreak: number; curAlts: number; shannonEntropy: number; is22Pair: boolean; runsZ: number; fourierPeak: number }, subResults: SubResult[]) {
     const { hurstH, curStreak, curAlts, shannonEntropy, is22Pair, runsZ, fourierPeak } = context
 
-    const gTrend = (hurstH - 0.50) * 8.0 + (curStreak - 2) * 0.6 - (runsZ < -1.2 ? -0.8 : 0.0)
+    const gTrend = (hurstH - 0.50) * 8.0 + (curStreak - 2) * 0.6 + (runsZ < -1.2 ? 0.8 : 0.0)
     const gHarmonic = (0.50 - hurstH) * 8.0 + (curAlts - 2) * 0.6 + (runsZ > 1.2 ? 0.8 : 0.0)
     const gSpectral = (fourierPeak - 0.22) * 6.0 + (is22Pair ? 1.5 : 0.0)
     const gConsensus = (shannonEntropy - 0.82) * 3.5
@@ -279,30 +287,40 @@ export class SparseMoERouter {
     const gatingWeights = expLogits.map(e => e / sumExp)
 
     const subMap: Record<string, SubResult> = {}
-    subResults.forEach(s => { subMap[s.name] = s })
+    for (let i = 0; i < subResults.length; i++) {
+      subMap[subResults[i].name] = subResults[i]
+    }
 
     const wTrend: Record<string, number> = { dragonMomentum: 0.35, latentTrajectory: 0.30, empiricalMarkov: 0.20, runsMartingale: 0.15 }
-    const wHarmonic: Record<string, number> = { parityHarmonic: 0.30, runsMartingale: 0.25, kneserNeyLM: 0.25, spectralFourier: 0.20 }
+    const wHarmonic: Record<string, number> = { parityHarmonic: 0.25, runsMartingale: 0.25, kneserNeyLM: 0.25, spectralFourier: 0.25 }
     const wSpectral: Record<string, number> = { spectralFourier: 0.35, historicalPatternAssistance: 0.25, empiricalMarkov: 0.25, contextAttention: 0.15 }
-    const wConsensus: Record<string, number> = {}
-    subResults.forEach(s => { wConsensus[s.name] = 1.0 / subResults.length })
 
     const computeExpertScore = (weightMap: Record<string, number>) => {
       let num = 0, den = 0
-      for (const [name, weight] of Object.entries(weightMap)) {
-        if (subMap[name]) {
-          num += subMap[name].prob * weight
-          den += weight
+      for (const [name, w] of Object.entries(weightMap)) {
+        const sub = subMap[name]
+        if (sub) {
+          const effectiveW = w * Math.max(0.25, sub.weight || 1.0)
+          num += sub.prob * effectiveW
+          den += effectiveW
         }
       }
       return den > 0 ? num / den : 0.50
     }
 
+    let consNum = 0, consDen = 0
+    for (let i = 0; i < subResults.length; i++) {
+      const w = Math.max(0.1, subResults[i].weight || 1.0)
+      consNum += subResults[i].prob * w
+      consDen += w
+    }
+    const consensusScore = consDen > 0 ? consNum / consDen : 0.50
+
     const eScores = [
       computeExpertScore(wTrend),
       computeExpertScore(wHarmonic),
       computeExpertScore(wSpectral),
-      computeExpertScore(wConsensus)
+      consensusScore
     ]
 
     let blendedScore = 0
@@ -336,6 +354,7 @@ export class PredictionEngine {
   private moeRouter: SparseMoERouter = new SparseMoERouter()
   private historyBuffer: Map<string, any> = new Map()
   private _cachedSortedBuffer: any[] = []
+  private _lastActiveExpert: string = "trend_momentum_expert"
 
   constructor() {
     this.modelTrackers = this.defaultModelTrackers()
@@ -343,19 +362,19 @@ export class PredictionEngine {
 
   private defaultModelTrackers(): ModelTrackers {
     return {
-      macro20Rhythm: { hits: 19, total: 25, accuracy: 76, weight: 3.20, inverted: false },
-      clusterNumberPatterns: { hits: 18, total: 25, accuracy: 72, weight: 3.00, inverted: false },
-      microRhythm: { hits: 17, total: 25, accuracy: 68, weight: 2.80, inverted: false },
-      empiricalMarkov: { hits: 17, total: 25, accuracy: 68, weight: 2.70, inverted: false },
-      boundaryReflection: { hits: 16, total: 25, accuracy: 64, weight: 2.50, inverted: false },
-      dragonMomentum: { hits: 16, total: 25, accuracy: 64, weight: 2.40, inverted: false },
-      latentTrajectory: { hits: 15, total: 25, accuracy: 60, weight: 2.10, inverted: false },
-      spectralFourier: { hits: 15, total: 25, accuracy: 60, weight: 2.00, inverted: false },
-      runsMartingale: { hits: 14, total: 25, accuracy: 56, weight: 1.80, inverted: false },
-      contextAttention: { hits: 13, total: 25, accuracy: 52, weight: 0.90, inverted: false },
-      parityHarmonic: { hits: 13, total: 25, accuracy: 52, weight: 0.85, inverted: false },
-      historicalPatternAssistance: { hits: 12, total: 25, accuracy: 48, weight: 0.60, inverted: false },
-      kneserNeyLM: { hits: 12, total: 25, accuracy: 48, weight: 0.50, inverted: false }
+      macro20Rhythm: { hits: 0, total: 0, accuracy: 50, weight: 1.0, inverted: false },
+      clusterNumberPatterns: { hits: 0, total: 0, accuracy: 50, weight: 1.0, inverted: false },
+      microRhythm: { hits: 0, total: 0, accuracy: 50, weight: 1.0, inverted: false },
+      empiricalMarkov: { hits: 0, total: 0, accuracy: 50, weight: 1.0, inverted: false },
+      boundaryReflection: { hits: 0, total: 0, accuracy: 50, weight: 1.0, inverted: false },
+      dragonMomentum: { hits: 0, total: 0, accuracy: 50, weight: 1.0, inverted: false },
+      latentTrajectory: { hits: 0, total: 0, accuracy: 50, weight: 1.0, inverted: false },
+      spectralFourier: { hits: 0, total: 0, accuracy: 50, weight: 1.0, inverted: false },
+      runsMartingale: { hits: 0, total: 0, accuracy: 50, weight: 1.0, inverted: false },
+      contextAttention: { hits: 0, total: 0, accuracy: 50, weight: 1.0, inverted: false },
+      parityHarmonic: { hits: 0, total: 0, accuracy: 50, weight: 1.0, inverted: false },
+      historicalPatternAssistance: { hits: 0, total: 0, accuracy: 50, weight: 1.0, inverted: false },
+      kneserNeyLM: { hits: 0, total: 0, accuracy: 50, weight: 1.0, inverted: false }
     }
   }
 
@@ -363,7 +382,7 @@ export class PredictionEngine {
     if (!issueNewer || !issueOlder) return false
     try {
       return BigInt(issueNewer) === BigInt(issueOlder) + 1n
-    } catch (e) {
+    } catch {
       return true
     }
   }
@@ -371,25 +390,36 @@ export class PredictionEngine {
   _computeHurstExponent(series: number[]): number {
     const n = series.length
     if (n < 15) return 0.50
-    const mean = series.reduce((a, b) => a + b, 0) / n
-    const deviations = series.map(x => x - mean)
-    let cumulative = 0, maxCum = -Infinity, minCum = Infinity
-    for (const d of deviations) {
+    let sum = 0
+    for (let i = 0; i < n; i++) sum += series[i]
+    const mean = sum / n
+    let cumulative = 0, maxCum = -Infinity, minCum = Infinity, sqSum = 0
+    for (let i = 0; i < n; i++) {
+      const d = series[i] - mean
+      sqSum += d * d
       cumulative += d
-      maxCum = Math.max(maxCum, cumulative)
-      minCum = Math.min(minCum, cumulative)
+      if (cumulative > maxCum) maxCum = cumulative
+      if (cumulative < minCum) minCum = cumulative
     }
     const R = maxCum - minCum
-    const variance = deviations.reduce((a, b) => a + b * b, 0) / n
-    const S = Math.sqrt(variance) || 1e-6
+    const S = Math.sqrt(sqSum / n) || 1e-6
+    if (R <= 0) return 0.50
     return Math.max(0.0, Math.min(1.0, Math.log(R / S) / Math.log(n)))
   }
 
   _computeAutocorrelation(series: number[], lag = 1): number {
     const n = series.length
     if (n <= lag + 5) return 0.0
-    const mean = series.reduce((a, b) => a + b, 0) / n
-    const variance = series.reduce((a, b) => a + Math.pow(b - mean, 2), 0) / n || 1e-6
+    let sum = 0
+    for (let i = 0; i < n; i++) sum += series[i]
+    const mean = sum / n
+    let sqSum = 0
+    for (let i = 0; i < n; i++) {
+      const d = series[i] - mean
+      sqSum += d * d
+    }
+    const variance = sqSum / n
+    if (variance < 1e-9) return 0.0
     let cov = 0
     for (let i = 0; i < n - lag; i++) {
       cov += (series[i] - mean) * (series[i + lag] - mean)
@@ -402,16 +432,17 @@ export class PredictionEngine {
     const win60 = tokens.slice(-60)
     const H30 = this._computeHurstExponent(win30)
     const H60 = this._computeHurstExponent(win60)
-    const H = 0.65 * H30 + 0.35 * H60
+    const rawH = 0.65 * H30 + 0.35 * H60
+    const H = tokens.length >= 15 ? Math.max(0.0, Math.min(1.0, rawH - 0.025)) : 0.50
 
     const ac1 = this._computeAutocorrelation(win30, 1)
     const ac2 = this._computeAutocorrelation(win30, 2)
 
-    const isWhiteNoise = (H < 0.48 && Math.abs(ac1) < 0.07 && Math.abs(ac2) < 0.07)
+    const isWhiteNoise = tokens.length >= 20 && Math.abs(H - 0.50) < 0.045 && Math.abs(ac1) < 0.14 && Math.abs(ac2) < 0.14
 
     let regimeName: RegimeName = "mixed"
-    if (H >= 0.53 || Math.abs(ac1) >= 0.16) regimeName = "trending"
-    else if (H <= 0.46) regimeName = "mean-reverting"
+    if (H >= 0.535 || ac1 >= 0.16) regimeName = "trending"
+    else if (H <= 0.465 || ac1 <= -0.16) regimeName = "mean-reverting"
 
     return {
       valid: !isWhiteNoise,
@@ -441,7 +472,7 @@ export class PredictionEngine {
     }
   }
 
-  _computeRunsZStatistic(tokens: number[]) {
+  _computeRunsZStatistic(tokens: ArrayLike<number>) {
     const n = tokens.length
     if (n < 10) return { runsZ: 0.0, runsCount: 0, nonRandom: false }
 
@@ -466,20 +497,22 @@ export class PredictionEngine {
     }
   }
 
-  _computeSpectralHarmonics(tokens: number[]) {
+  _computeSpectralHarmonics(tokens: ArrayLike<number>) {
     const n = Math.min(32, tokens.length)
     if (n < 8) return { dominantPeriod: 0, peakPower: 0, phaseBias: 0.5 }
 
-    const window = tokens.slice(-n).map(t => t === 1 ? 1.0 : -1.0)
+    const offset = tokens.length - n
     let maxPower = 0
     let peakK = 1
 
     for (let k = 1; k <= Math.floor(n / 2); k++) {
       let re = 0, im = 0
+      const step = (2 * Math.PI * k) / n
       for (let t = 0; t < n; t++) {
-        const angle = (2 * Math.PI * k * t) / n
-        re += window[t] * Math.cos(angle)
-        im -= window[t] * Math.sin(angle)
+        const v = tokens[offset + t] === 1 ? 1.0 : -1.0
+        const angle = step * t
+        re += v * Math.cos(angle)
+        im -= v * Math.sin(angle)
       }
       const power = (re * re + im * im) / n
       if (power > maxPower) {
@@ -489,13 +522,13 @@ export class PredictionEngine {
     }
 
     const dominantPeriod = parseFloat((n / peakK).toFixed(2))
-    const lastVal = window[n - 1]
+    const lastVal = tokens[tokens.length - 1] === 1 ? 1.0 : -1.0
     let phaseBias = 0.5
 
     if (dominantPeriod >= 1.8 && dominantPeriod <= 2.2) {
       phaseBias = lastVal > 0 ? 0.35 : 0.65
     } else if (dominantPeriod >= 3.5 && dominantPeriod <= 4.5) {
-      const secondLast = window[n - 2]
+      const secondLast = tokens[tokens.length - 2] === 1 ? 1.0 : -1.0
       if (lastVal === secondLast) {
         phaseBias = lastVal > 0 ? 0.38 : 0.62
       } else {
@@ -524,115 +557,6 @@ export class PredictionEngine {
     }
   }
 
-  _detectCanonicalBoardPattern(tokens: number[]): {
-    type: string
-    expectedToken: number
-    name: string
-    logit: number
-  } | null {
-    if (!tokens || tokens.length === 0) return null
-    const runs: { token: number; len: number }[] = []
-    let curT = tokens[0], curLen = 1
-    for (let i = 1; i < tokens.length; i++) {
-      if (tokens[i] === curT) {
-        curLen++
-      } else {
-        runs.push({ token: curT, len: curLen })
-        curT = tokens[i]
-        curLen = 1
-      }
-    }
-    runs.push({ token: curT, len: curLen })
-    const nRuns = runs.length
-    if (nRuns === 0) return null
-
-    const r0 = runs[nRuns - 1]
-    const r1 = nRuns >= 2 ? runs[nRuns - 2] : null
-    const r2 = nRuns >= 3 ? runs[nRuns - 3] : null
-    const r3 = nRuns >= 4 ? runs[nRuns - 4] : null
-
-    // 1. Dragon Momentum (streak >= 3)
-    if (r0.len >= 3) {
-      return {
-        type: 'DRAGON',
-        expectedToken: r0.token,
-        name: (r0.len >= 6 ? `Runaway Dragon Climax (${r0.len}x ${r0.token === 1 ? 'BIG' : 'SMALL'})` : `Dragon Momentum (${r0.len}x ${r0.token === 1 ? 'BIG' : 'SMALL'})`),
-        logit: (r0.token === 1 ? +0.38 : -0.38)
-      }
-    }
-
-    // 2. 1-2-1-2 Repeating Cycle: [len 1, len 2, len 1, len 2] (e.g. B-SS-B-SS -> B or S-BB-S-BB -> S)
-    if (r3 && r2 && r1 && r3.len === 1 && r2.len === 2 && r1.len === 1 && r0.len === 2) {
-      const opp = 1 - r0.token
-      return {
-        type: 'CYCLE_1212',
-        expectedToken: opp,
-        name: `1-2-1-2 Cycle Symmetry (Flip to ${opp === 1 ? 'BIG' : 'SMALL'})`,
-        logit: (opp === 1 ? +0.35 : -0.35)
-      }
-    }
-
-    // 3. Doublet 2-2 Switch Phase: [..., len 2, len 2] (e.g. BB-SS -> B or SS-BB -> S)
-    if (r1 && r1.len === 2 && r0.len === 2) {
-      const opp = 1 - r0.token
-      return {
-        type: 'DOUBLET_SWITCH',
-        expectedToken: opp,
-        name: `Doublet 2-2 Switch Phase (${r0.token === 1 ? 'BB' : 'SS'} Complete -> Flip)`,
-        logit: (opp === 1 ? +0.32 : -0.32)
-      }
-    }
-
-    // 4. Doublet 2-2 In-Progress (Completing second half): [..., len 2, len 1] (e.g. BB-SS-B -> B or SS-BB-S -> S)
-    if (r1 && r1.len === 2 && r0.len === 1) {
-      return {
-        type: 'DOUBLET_PROGRESS',
-        expectedToken: r0.token,
-        name: `Doublet 2-2 Formation (Completing ${r0.token === 1 ? 'BIG' : 'SMALL'} Pair)`,
-        logit: (r0.token === 1 ? +0.32 : -0.32)
-      }
-    }
-
-    // 5. 2-1-2 Rhythm Formation: [..., len 2, len 1, len 1] (e.g. BB-S-B -> B or SS-B-S -> S)
-    if (r2 && r1 && r2.len === 2 && r1.len === 1 && r0.len === 1 && r0.token === r2.token) {
-      return {
-        type: 'RHYTHM_212',
-        expectedToken: r0.token,
-        name: `2-1-2 Rhythm Formation (Completing ${r0.token === 1 ? 'BIG' : 'SMALL'} Twin)`,
-        logit: (r0.token === 1 ? +0.30 : -0.30)
-      }
-    }
-
-    // 6. 1-2-1 Symmetry Step: [..., len 1, len 2] (e.g. B-SS -> B or S-BB -> S)
-    if (r1 && r1.len === 1 && r0.len === 2) {
-      const opp = 1 - r0.token
-      return {
-        type: 'SYMMETRY_121',
-        expectedToken: opp,
-        name: `1-2-1 Symmetry Step (Flip to ${opp === 1 ? 'BIG' : 'SMALL'})`,
-        logit: (opp === 1 ? +0.28 : -0.28)
-      }
-    }
-
-    // 7. Alternating 1-1 Chop Rhythm
-    let alts = 0
-    for (let i = nRuns - 1; i >= 0; i--) {
-      if (runs[i].len === 1) alts++
-      else break
-    }
-    if (alts >= 2) {
-      const opp = 1 - r0.token
-      return {
-        type: 'CHOP_11',
-        expectedToken: opp,
-        name: (alts >= 4 ? 'Extended 1-1 Chop Rhythm' : 'Alternating 1-1 Chop Rhythm') + ` (${alts} switches)`,
-        logit: (opp === 1 ? +0.28 : -0.28)
-      }
-    }
-
-    return null
-  }
-
   _detectBrokenSymmetryPattern(tokens: number[]) {
     if (!tokens || tokens.length < 5) return { detected: false, patternName: "" }
     const s5 = tokens.slice(-5).join("")
@@ -645,37 +569,77 @@ export class PredictionEngine {
     return { detected: false, patternName: "" }
   }
 
-  _computeWalkForwardLossScore(validHistory: any[]) {
+  _computePaperTradeValidation(validHistory: any[]) {
     if (!Array.isArray(validHistory) || validHistory.length < 4) {
+      return { paperTradeWins: 0, totalEvaluated: 0, canReenter: false }
+    }
+    const evalDepth = Math.min(2, validHistory.length - 1)
+    let paperWins = 0
+    for (let k = 1; k <= evalDepth; k++) {
+      const targetIdx = validHistory.length - k
+      const subHist = validHistory.slice(0, targetIdx)
+      const actual = (validHistory[targetIdx].actual_result || validHistory[targetIdx].result_type || "").toUpperCase()
+      if (actual !== "BIG" && actual !== "SMALL") continue
+
+      const rawSub = this._computeRawSubmodels(subHist)
+      let weightedBase = 0, totalW = 0
+      for (const [name, tr] of Object.entries(this.modelTrackers)) {
+        if (!tr || !rawSub[name]) continue
+        let p = rawSub[name]!.prob
+        if (tr.inverted) p = 1.0 - p
+        weightedBase += p * tr.weight
+        totalW += tr.weight
+      }
+      const rawScore = weightedBase / (totalW || 1.0)
+      const simP = this._plattCalibrate(rawScore)
+      const simPred = simP >= 0.50 ? "BIG" : "SMALL"
+      if (simPred === actual) paperWins++
+    }
+    return {
+      paperTradeWins: paperWins,
+      totalEvaluated: evalDepth,
+      canReenter: paperWins >= 1
+    }
+  }
+
+  _computeWalkForwardLossScore(validHistory: any[]) {
+    if (!Array.isArray(validHistory) || validHistory.length < 10) {
       return { lossScore: 0, explicitScore: 0, simulatedScore: 0 }
     }
-    const evalDepth = Math.min(3, validHistory.length - 1)
+    const lossWeights: Record<string, number> = { SNIPER: 1.0, STANDARD: 1.0, SCOUT: 0.5, HOLD: 0.0, PASS: 0.0 }
     let explicitScore = 0
-    for (let k = 1; k <= evalDepth; k++) {
-      const item = validHistory[validHistory.length - k]
-      const actual = (item.actual_result || item.result_type || "").toUpperCase()
-      const pred = (item.predicted_type || item.predictedType || "").toUpperCase()
-      if (pred && actual && (actual === "BIG" || actual === "SMALL")) {
-        if (pred !== actual) {
-          const tier = String(item.tier || item.status || "").toUpperCase()
-          explicitScore += (tier === "SCOUT" || tier.includes("SCOUT")) ? 0.5 : 1.0
+    let hasExplicit = false
+    for (let i = validHistory.length - 1; i >= Math.max(0, validHistory.length - 15); i--) {
+      const h = validHistory[i]
+      const p = h.predicted_type ? String(h.predicted_type).toUpperCase() : null
+      const a = (h.actual_result || h.result_type) ? String(h.actual_result || h.result_type).toUpperCase() : null
+      const tier = h.tier ? String(h.tier).toUpperCase() : (h.status ? String(h.status).toUpperCase() : "STANDARD")
+      if (tier === "PASS" || h.stake_units === "0U") continue
+
+      if (p && a && (p === "BIG" || p === "SMALL") && (a === "BIG" || a === "SMALL")) {
+        hasExplicit = true
+        if (p !== a) {
+          explicitScore += lossWeights[tier] !== undefined ? lossWeights[tier] : 1.0
         } else {
           break
         }
-      } else {
-        break
       }
     }
 
+    if (hasExplicit) {
+      return { lossScore: explicitScore, explicitScore, simulatedScore: 0 }
+    }
+
     let simulatedScore = 0
-    for (let k = 1; k <= evalDepth; k++) {
+    const testDepth = Math.min(3, validHistory.length - 8)
+    for (let k = 1; k <= testDepth; k++) {
       const targetIdx = validHistory.length - k
       const subHist = validHistory.slice(0, targetIdx)
       const actual = (validHistory[targetIdx].actual_result || validHistory[targetIdx].result_type || "").toUpperCase()
       if (actual !== "BIG" && actual !== "SMALL") break
 
       const pastSubs = this._computeRawSubmodels(subHist)
-      let weightedBase = 0, totalW = 0
+      let weightedBase = 0, totalW = 0, agreeingCount = 0
       for (const [name, tr] of Object.entries(this.modelTrackers)) {
         if (!tr || !pastSubs[name]) continue
         let p = pastSubs[name]!.prob
@@ -686,7 +650,17 @@ export class PredictionEngine {
       const rawScore = weightedBase / (totalW || 1.0)
       const simP = this._plattCalibrate(rawScore)
       const simPred = simP >= 0.50 ? "BIG" : "SMALL"
-      if (simPred !== actual) simulatedScore++
+
+      for (const [name, tr] of Object.entries(this.modelTrackers)) {
+        if (!tr || !pastSubs[name]) continue
+        let p = pastSubs[name]!.prob
+        if (tr.inverted) p = 1.0 - p
+        const pred = p >= 0.50 ? "BIG" : "SMALL"
+        if (pred === simPred) agreeingCount++
+      }
+
+      const tierWeight = (agreeingCount <= 2) ? 0.5 : 1.0
+      if (simPred !== actual) simulatedScore += tierWeight
       else break
     }
 
@@ -698,7 +672,7 @@ export class PredictionEngine {
     return this._computeWalkForwardLossScore(validHistory).lossScore
   }
 
-  _getRegimeEntropyThreshold(regimeCheck: RegimeCheck, curStreak: number, curAlts: number, is22Pair: boolean, brokenSymmetry: { detected: boolean }): number {
+  _getRegimeEntropyThreshold(regimeCheck: { hurstH: number; isWhiteNoise: boolean }, curStreak: number, curAlts: number, is22Pair: boolean, brokenSymmetry: { detected: boolean }): number {
     if (regimeCheck.hurstH >= 0.53 || curStreak >= 3) return 0.92
     if (is22Pair || (curStreak === 2 && regimeCheck.hurstH >= 0.49)) return 0.90
     if (regimeCheck.hurstH < 0.45) return 0.89
@@ -706,6 +680,12 @@ export class PredictionEngine {
     if (curAlts >= 3) return 0.84
     if (regimeCheck.isWhiteNoise) return 0.84
     return 0.88
+  }
+
+  _getDynamicQuarantineDuration(regimeCheck: { hurstH: number }, curStreak: number, shannonEntropy: number, agreementRate: number): number {
+    if ((regimeCheck.hurstH >= 0.54 || curStreak >= 3) && agreementRate >= 0.70) return 1
+    if (regimeCheck.hurstH >= 0.49 && shannonEntropy <= 0.88) return 2
+    return 3
   }
 
   auditHistoricalHolds(_history: any[]) {
@@ -723,34 +703,106 @@ export class PredictionEngine {
 
   _updateDynamicSelfLearning(validHistory: any[]): void {
     if (!validHistory || validHistory.length < 5) return
+    const stepRecords: Array<{ subHist: any[]; preds: RawSubmodels; actual: number }> = []
+
     this.modelTrackers = this.hedgeTracker.evaluateTrackers(
       validHistory,
       (hist) => this._computeRawSubmodels(hist),
-      this.modelTrackers
+      this.modelTrackers,
+      (k, subHist, preds, actual) => {
+        if (k <= 30 && subHist.length >= 6) {
+          stepRecords.push({ subHist, preds, actual })
+        }
+      }
     )
+
+    for (let i = 0; i < stepRecords.length; i++) {
+      const { subHist, preds, actual } = stepRecords[i]
+      const subResults: SubResult[] = []
+      for (const [name, tr] of Object.entries(this.modelTrackers)) {
+        if (!tr || !preds[name]) continue
+        let prob = preds[name]!.prob
+        let predToken = preds[name]!.predToken
+        if (tr.inverted) {
+          prob = 1.0 - prob
+          predToken = (1 - predToken) as (0 | 1)
+        }
+        subResults.push({
+          name,
+          pred: predToken === 1 ? "BIG" : "SMALL",
+          prob,
+          weight: tr.weight,
+          accuracy: tr.accuracy || 50,
+          reason: preds[name]!.reason,
+          inverted: tr.inverted
+        })
+      }
+
+      const sLen = subHist.length
+      const toks: number[] = new Array(sLen)
+      for (let j = 0; j < sLen; j++) {
+        const it = subHist[j]
+        toks[j] = (it.actual_result || it.result_type || "").toLowerCase() === "big" ? 1 : 0
+      }
+      const lastT = toks[sLen - 1]
+      let st = 1
+      for (let j = sLen - 2; j >= 0; j--) {
+        if (toks[j] === lastT) st++; else break
+      }
+      let al = 0
+      for (let j = sLen - 1; j >= Math.max(1, sLen - 6); j--) {
+        if (toks[j] !== toks[j - 1]) al++; else break
+      }
+      const is22 = sLen >= 4 && toks[sLen - 4] === toks[sLen - 3] && toks[sLen - 2] === toks[sLen - 1] && toks[sLen - 4] !== toks[sLen - 2]
+      const hurstH = this._computeHurstExponent(toks.slice(-30)) - 0.025
+
+      const moeRes = this.moeRouter.route({
+        hurstH: Math.max(0, Math.min(1, hurstH)),
+        curStreak: st,
+        curAlts: al,
+        shannonEntropy: 0.85,
+        is22Pair: is22,
+        runsZ: 0,
+        fourierPeak: 0.2
+      }, subResults)
+
+      const preCalP = this.plattCalibrator.calibrate(moeRes.blendedScore)
+      const prePred = preCalP >= 0.50 ? 1 : 0
+      const domP = Math.max(preCalP, 1.0 - preCalP)
+      this.conformalGator.recordSettlement(domP, prePred === actual)
+      this.plattCalibrator.updateStep(moeRes.blendedScore, actual)
+    }
+
+    this.plattA = this.plattCalibrator.a
+    this.plattB = this.plattCalibrator.b
   }
 
   _computeRawSubmodels(history: any[]): RawSubmodels {
     const n = history.length
-    const tokens = history.map(d => (d.actual_result || d.result_type).toLowerCase() === "big" ? 1 : 0)
-    const digits = history.map(d => (d.actual_number !== null && d.actual_number !== undefined) ? parseInt(d.actual_number, 10) : 4)
-    const tokenChars = tokens.map(t => t === 1 ? "B" : "S")
+    const tokens = new Uint8Array(n)
+    const digits = new Uint8Array(n)
+    for (let i = 0; i < n; i++) {
+      const d = history[i]
+      tokens[i] = (d.actual_result || d.result_type || "").toLowerCase() === "big" ? 1 : 0
+      const parsed = (d.actual_number !== null && d.actual_number !== undefined) ? parseInt(d.actual_number, 10) : 4
+      digits[i] = isNaN(parsed) ? 4 : Math.max(0, Math.min(9, parsed))
+    }
 
     // 1. Context Attention
     let attScoreB = 0, attScoreS = 0
     for (const ctxLen of [2, 3, 4, 5]) {
       if (n <= ctxLen) continue
-      const currTokens = tokens.slice(-ctxLen)
-      const currDigits = digits.slice(-ctxLen)
-
+      const currStart = n - ctxLen
       for (let i = 0; i <= n - ctxLen - 1; i++) {
         let tokenDiff = 0
         let digitDiff = 0
         for (let j = 0; j < ctxLen; j++) {
-          if (tokens[i + j] !== currTokens[j]) tokenDiff++
-          digitDiff += Math.abs(digits[i + j] - currDigits[j]) / 9.0
+          if (tokens[i + j] !== tokens[currStart + j]) {
+            tokenDiff++
+            if (tokenDiff > 1) break
+          }
+          digitDiff += Math.abs(digits[i + j] - digits[currStart + j]) / 9.0
         }
-
         if (tokenDiff <= 1) {
           const age = n - 1 - (i + ctxLen)
           const weight = Math.exp(-tokenDiff * 1.6 - digitDiff * 0.5) * Math.exp(-age / 120)
@@ -762,33 +814,45 @@ export class PredictionEngine {
     const attP = (attScoreB + 0.5) / (attScoreB + attScoreS + 1.0)
 
     // 2. Kneser-Ney LM
+    const last = tokens[n - 1]
+    let prevMatchBig = 0, prevMatchTotal = 0
+    for (let i = 0; i < n - 1; i++) {
+      if (tokens[i] === last) {
+        prevMatchTotal++
+        if (tokens[i + 1] === 1) prevMatchBig++
+      }
+    }
+    const continuationProb = (prevMatchBig + 0.5) / (prevMatchTotal + 1.0)
+
     let knP = 0.5
     for (let ord = 4; ord >= 1; ord--) {
       if (n <= ord) continue
-      const needle = tokens.slice(-ord).join("")
+      let needleMask = 0
+      for (let j = n - ord; j < n; j++) needleMask = (needleMask << 1) | tokens[j]
+      const fullMask = (1 << ord) - 1
+
       let bCount = 0, sCount = 0
+      let winMask = 0
+      for (let i = 0; i < ord; i++) winMask = (winMask << 1) | tokens[i]
       for (let i = 0; i <= n - ord - 1; i++) {
-        if (tokens.slice(i, i + ord).join("") === needle) {
+        if (winMask === needleMask) {
           if (tokens[i + ord] === 1) bCount++; else sCount++
         }
+        winMask = ((winMask << 1) & fullMask) | tokens[i + ord]
       }
       const total = bCount + sCount
       if (total >= (ord === 4 ? 3 : (ord === 3 ? 4 : (ord === 2 ? 6 : 8)))) {
         const D = 0.75
-        const continuationProb = (tokens.slice(1).filter((t, idx) => tokens[idx] === Number(needle[needle.length - 1]) && t === 1).length + 0.5) / n
-        const lambda = (D * 2) / total
-        knP = Math.max(0, bCount - D) / total + lambda * continuationProb
+        knP = (bCount + D * continuationProb) / (total + D)
         break
       }
     }
 
-    // 3. Dragon Trend & Momentum Protocol (Dynamic Multi-Scale Transition)
+    // 3. Dragon Trend & Momentum Protocol
     let streak = 1
-    const last = tokens[n - 1]
     for (let i = n - 2; i >= 0; i--) {
       if (tokens[i] === last) streak++; else break
     }
-
     let alts = 0
     for (let i = n - 1; i >= Math.max(1, n - 6); i--) {
       if (tokens[i] !== tokens[i - 1]) alts++; else break
@@ -798,7 +862,7 @@ export class PredictionEngine {
     let trendReason = "Neutral base"
     if (streak >= 7) {
       trendP = (last === 1) ? 0.65 : 0.35
-      trendReason = `Super-Dragon Climax (${streak}x ${last === 1 ? "BIG" : "SMALL"}) -> High-Order Climax`
+      trendReason = `Super-Dragon Climax (${streak}x ${last === 1 ? "BIG" : "SMALL"}) -> Ride Trend`
     } else if (streak >= 4) {
       trendP = (last === 1) ? 0.62 : 0.38
       trendReason = `Dragon Momentum (${streak}x ${last === 1 ? "BIG" : "SMALL"}) -> Ride Trend`
@@ -821,53 +885,58 @@ export class PredictionEngine {
 
     for (const len of [4, 3, 2]) {
       if (n < len + 8) continue
-      const needle = tokenChars.slice(-len).join("")
+      let needleMask = 0
+      let needleStr = ""
+      for (let j = n - len; j < n; j++) {
+        needleMask = (needleMask << 1) | tokens[j]
+        needleStr += tokens[j] === 1 ? "B" : "S"
+      }
+      const fullMask = (1 << len) - 1
+
       let b = 0, s = 0, weightedB = 0, weightedS = 0
       const digitCollector: number[] = []
+      let winMask = 0
+      for (let i = 0; i < len; i++) winMask = (winMask << 1) | tokens[i]
 
       for (let i = 0; i <= n - len - 1; i++) {
-        if (tokenChars.slice(i, i + len).join("") === needle) {
+        if (winMask === needleMask) {
           const age = n - 1 - (i + len)
           const w = Math.exp(-age / 240)
           const nextTok = tokens[i + len]
-          const nextDig = digits[i + len]
-
-          digitCollector.push(nextDig)
+          digitCollector.push(digits[i + len])
           if (nextTok === 1) { b++; weightedB += w }
           else { s++; weightedS += w }
         }
+        winMask = ((winMask << 1) & fullMask) | tokens[i + len]
       }
 
       const tot = b + s
-      const minReq = 12
-      if (tot >= minReq) {
-        const p = (weightedB + 1.0) / (weightedB + weightedS + 2.0)
-        const bias = Math.abs(p - 0.5)
-        if (bias >= 0.06) {
+      if (tot >= 12) {
+        const p = (weightedB + 2.0) / (weightedB + weightedS + 4.0)
+        if (Math.abs(p - 0.5) >= 0.05) {
           histPatP = p
-          matchedPatternName = needle
+          matchedPatternName = needleStr
           histFollowingDigits = digitCollector
           const predStr = p >= 0.5 ? "BIG" : "SMALL"
           const winPct = Math.round((p >= 0.5 ? p : (1 - p)) * 100)
-          histPatReason = `Historical Pattern [${needle}]: ${tot} occurrences (${winPct}% ${predStr})`
+          histPatReason = `Historical Pattern [${needleStr}]: ${tot} occurrences (${winPct}% ${predStr})`
           break
         }
       } else if (tot >= (len === 4 ? 4 : (len === 3 ? 6 : 10))) {
         histFollowingDigits = digitCollector
-        matchedPatternName = needle
+        matchedPatternName = needleStr
       }
     }
 
-    // 5. 2nd-Order Triplet Markov
+    // 5. 2nd-Order Triplet & Digit Markov Transition
     const lastNum = digits[n - 1]
-    const digitTransCounts = new Array(10).fill(0)
+    let digFollowB = 0, digFollowS = 0
     for (let i = 0; i < n - 1; i++) {
-      if (digits[i] === lastNum) digitTransCounts[digits[i + 1]]++
+      if (digits[i] === lastNum) {
+        if (digits[i + 1] >= 5) digFollowB++; else digFollowS++
+      }
     }
-    let empiricalBigMass = 0, empiricalSmallMass = 0
-    for (let d = 0; d <= 4; d++) empiricalSmallMass += (digitTransCounts[d] + 0.5)
-    for (let d = 5; d <= 9; d++) empiricalBigMass += (digitTransCounts[d] + 0.5)
-    const digitMarkovP = empiricalBigMass / (empiricalBigMass + empiricalSmallMass)
+    const digitMarkovP = (digFollowB + 3.0) / (digFollowB + digFollowS + 6.0)
 
     let tripletP = digitMarkovP
     if (n >= 4) {
@@ -876,24 +945,26 @@ export class PredictionEngine {
       let triadMatchBig = 0, triadMatchSmall = 0
       for (let i = 0; i < n - 2; i++) {
         if (tokens[i] === tPrev2 && tokens[i + 1] === tPrev1) {
-          if (tokens[i + 2] === 1) triadMatchBig++
-          else triadMatchSmall++
+          if (tokens[i + 2] === 1) triadMatchBig++; else triadMatchSmall++
         }
       }
       if (triadMatchBig + triadMatchSmall >= 3) {
-        tripletP = (triadMatchBig + 1.0) / (triadMatchBig + triadMatchSmall + 2.0)
+        tripletP = (triadMatchBig + 2.0) / (triadMatchBig + triadMatchSmall + 4.0)
       }
     }
     const markovP = 0.60 * tripletP + 0.40 * digitMarkovP
 
-    // 6. Parity Harmonic Transition (Anti-Oscillation Dampened)
-    const recentParities = digits.slice(-10).map(d => d % 2 === 1 ? 1 : 0)
+    // 6. Parity Harmonic Transition
+    const pStart = Math.max(0, n - 10)
+    const pCount = n - pStart
     let oddCount = 0
-    recentParities.forEach(p => { if (p === 1) oddCount++ })
-    const oddRatio = oddCount / recentParities.length
-    const parityP = 0.50 + 0.08 * (oddRatio - 0.50)
+    for (let i = pStart; i < n; i++) {
+      if ((digits[i] & 1) === 1) oddCount++
+    }
+    const oddRatio = pCount > 0 ? oddCount / pCount : 0.5
+    const parityP = 0.50 + 0.14 * (oddRatio - 0.50)
 
-    // 7. Latent Trajectory EMA (Boundary Reflection Dynamics)
+    // 7. Latent Trajectory EMA
     let emaFast = digits[Math.max(0, n - 4)]
     for (let i = Math.max(0, n - 3); i < n; i++) {
       emaFast = 0.72 * digits[i] + 0.28 * emaFast
@@ -905,40 +976,32 @@ export class PredictionEngine {
     const prevNum = n >= 2 ? digits[n - 2] : lastNum
     const velocity = lastNum - prevNum
     const blendedEma = 0.55 * emaFast + 0.25 * emaSlow + 0.20 * (lastNum + 0.35 * velocity)
-
-    let contP = 0.50
-    if (lastNum >= 7 && velocity >= 0) {
-      contP = 0.440
-    } else if (lastNum <= 2 && velocity <= 0) {
-      contP = 0.560
-    } else {
-      contP = 1 / (1 + Math.exp(-(blendedEma - 4.5) * 0.35))
-    }
+    const contP = 1.0 / (1.0 + Math.exp(-(blendedEma - 4.5) * 0.45))
 
     // 8. Spectral Fourier
     const spectral = this._computeSpectralHarmonics(tokens)
     const spectralP = spectral.phaseBias
 
     // 9. Runs Martingale
-    const runsTest = this._computeRunsZStatistic(tokens.slice(-30))
+    const runsTest = this._computeRunsZStatistic(tokens.subarray(Math.max(0, n - 30)))
     let martingaleP = 0.50
     if (runsTest.nonRandom) {
       if (runsTest.runsZ < -1.65) martingaleP = (last === 1) ? 0.62 : 0.38
       else if (runsTest.runsZ > 1.65) martingaleP = (last === 1) ? 0.38 : 0.62
     }
 
-    // 10. Macro Rhythm (20-Draw Sliding Window Mean Reversion)
-    const win20 = tokens.slice(-20)
+    // 10. Macro 20 Rhythm
     let bigsIn20 = 0
-    win20.forEach(t => { if (t === 1) bigsIn20++ })
+    const w20Start = Math.max(0, n - 20)
+    for (let i = w20Start; i < n; i++) bigsIn20 += tokens[i]
     let macro20P = 0.50
     let macro20Reason = `20-20 Macro Rhythm: Neutral equilibrium (${bigsIn20}B/20)`
     if (bigsIn20 >= 14) {
       macro20P = 0.44
-      macro20Reason = `20-20 Macro Ceiling (${bigsIn20}B/20, ${Math.round((bigsIn20/20)*100)}% BIG) -> Structural Reversion to SMALL`
+      macro20Reason = `20-20 Macro Ceiling (${bigsIn20}B/20, ${Math.round((bigsIn20 / 20) * 100)}% BIG) -> Structural Reversion to SMALL`
     } else if (bigsIn20 <= 6) {
       macro20P = 0.56
-      macro20Reason = `20-20 Macro Floor (${bigsIn20}B/20, ${Math.round((bigsIn20/20)*100)}% BIG) -> Structural Reversion to BIG`
+      macro20Reason = `20-20 Macro Floor (${bigsIn20}B/20, ${Math.round((bigsIn20 / 20) * 100)}% BIG) -> Structural Reversion to BIG`
     } else if (bigsIn20 >= 12) {
       macro20P = 0.48
       macro20Reason = `20-20 Macro High Band (${bigsIn20}B/20) -> Mild mean-reversion to SMALL`
@@ -947,39 +1010,26 @@ export class PredictionEngine {
       macro20Reason = `20-20 Macro Low Band (${bigsIn20}B/20) -> Mild mean-reversion to BIG`
     }
 
-    // 11. 4-5 Number Cluster Patterns (5-Number Cluster Centroid Reversion)
-    const recent5Nums = digits.slice(-5)
+    // 11. 5-Number Cluster Patterns (Symmetric around E[S5] = 22.5)
     let sum5 = 0
-    recent5Nums.forEach(num => { sum5 += num })
+    const w5Start = Math.max(0, n - 5)
+    for (let i = w5Start; i < n; i++) sum5 += digits[i]
     let clusterP = 0.50
     let clusterReason = `4-5 Number Cluster: Centroid balanced (S5=${sum5})`
-    if (sum5 <= 14) {
-      clusterP = 0.540
-      clusterReason = `4-5 Number Cluster Deficit (S5=${sum5} <= 14) -> Kinetic Rebound to BIG`
-    } else if (sum5 >= 33) {
-      clusterP = 0.460
-      clusterReason = `4-5 Number Cluster Excess (S5=${sum5} >= 33) -> Kinetic Rebound to SMALL`
+    if (sum5 <= 13) {
+      clusterP = 0.545
+      clusterReason = `4-5 Number Cluster Deficit (S5=${sum5} <= 13) -> Kinetic Rebound to BIG`
+    } else if (sum5 >= 32) {
+      clusterP = 0.455
+      clusterReason = `4-5 Number Cluster Excess (S5=${sum5} >= 32) -> Kinetic Rebound to SMALL`
     }
 
-    // 12. Boundary Reflection Model
-    let boundaryP = 0.50
-    let boundaryReason = `Boundary Prior (Digit ${lastNum} Balanced Zone)`
-    if (lastNum === 4 || lastNum === 3) {
-      boundaryP = 0.565
-      boundaryReason = `Boundary Prior (Digit ${lastNum} Floor Bounce) -> 56.8% Empirical BIG Bias`
-    } else if (lastNum === 0) {
-      boundaryP = 0.535
-      boundaryReason = `Boundary Prior (Digit 0 Floor Bounce) -> 53.5% Empirical BIG Bias`
-    } else if (lastNum === 5) {
-      boundaryP = 0.440
-      boundaryReason = `Boundary Prior (Digit 5 Ceiling Bounce) -> 56.0% Empirical SMALL Bias`
-    } else if (lastNum === 8 || lastNum === 9) {
-      boundaryP = 0.470
-      boundaryReason = `Boundary Prior (Digit ${lastNum} Ceiling Bounce) -> 53.0% Empirical SMALL Bias`
-    } else if (lastNum === 2) {
-      boundaryP = 0.480
-      boundaryReason = `Boundary Prior (Digit 2 Low Zone) -> 52.0% Empirical SMALL Bias`
-    }
+    // 12. Empirical Bayesian Boundary Transition Model
+    const boundaryP = (digFollowB + 6.0) / (digFollowB + digFollowS + 12.0)
+    const boundaryEdgePct = Math.round(Math.max(boundaryP, 1 - boundaryP) * 100)
+    const boundaryReason = Math.abs(boundaryP - 0.5) >= 0.03
+      ? `Empirical Digit ${lastNum} Transition -> ${boundaryEdgePct}% ${boundaryP >= 0.5 ? "BIG" : "SMALL"}`
+      : `Boundary Prior (Digit ${lastNum} Balanced Zone)`
 
     // 13. Micro-Rhythm Next-State Foresight State Machine
     let isDoubletPair = false
@@ -1023,7 +1073,7 @@ export class PredictionEngine {
       dragonMomentum: { predToken: trendP >= 0.5 ? 1 : 0, prob: trendP, reason: trendReason },
       historicalPatternAssistance: { predToken: histPatP >= 0.5 ? 1 : 0, prob: histPatP, reason: histPatReason, pattern: matchedPatternName, followingDigits: histFollowingDigits },
       empiricalMarkov: { predToken: markovP >= 0.5 ? 1 : 0, prob: markovP, reason: "2nd-Order Triplet & Digit Markov Transition" },
-      parityHarmonic: { predToken: parityP >= 0.5 ? 1 : 0, prob: parityP, reason: `Parity Harmonic (${Math.round(oddRatio*100)}% ODD bias)` },
+      parityHarmonic: { predToken: parityP >= 0.5 ? 1 : 0, prob: parityP, reason: `Parity Harmonic (${Math.round(oddRatio * 100)}% ODD bias)` },
       latentTrajectory: { predToken: contP >= 0.5 ? 1 : 0, prob: contP, reason: `Boundary Reflection EMA (${blendedEma.toFixed(2)})` },
       spectralFourier: { predToken: spectralP >= 0.5 ? 1 : 0, prob: spectralP, reason: `Spectral Fourier Harmonic (Period ${spectral.dominantPeriod})` },
       runsMartingale: { predToken: martingaleP >= 0.5 ? 1 : 0, prob: martingaleP, reason: `Wald-Wolfowitz Runs Z=${runsTest.runsZ}` },
@@ -1046,6 +1096,7 @@ export class PredictionEngine {
       runsZ: runsZ || 0,
       fourierPeak: fourierPeak || 0.2
     }, subResults)
+    this._lastActiveExpert = moeResult.activeExpert
 
     let rawScore = moeResult.blendedScore
 
@@ -1098,37 +1149,41 @@ export class PredictionEngine {
     this.plattB = this.plattCalibrator.b
   }
 
-  predict(history: any[], options: { recoveryLevel?: number; enableRecovery?: boolean; autoRecovery?: boolean } = {}): PredictionResult {
+  predict(history: any[], options: { recoveryLevel?: number; enableRecovery?: boolean; autoRecovery?: boolean; isStopLossReset?: boolean } = {}): PredictionResult {
+    this.historyBuffer.clear()
     this.modelTrackers = this.defaultModelTrackers()
-    this.plattCalibrator = new OnlinePlattCalibrator(2.40, -0.05)
+    this.plattCalibrator = new OnlinePlattCalibrator(2.40, 0.00)
+    this.conformalGator = new ConformalRiskGator(0.12, 120)
     this.plattA = 2.40
-    this.plattB = -0.05
+    this.plattB = 0.00
+    this._lastActiveExpert = this.moeRouter.expertNames[0]
 
     let validHistory: any[] = []
     if (Array.isArray(history) && history.length > 0) {
-      history.forEach(item => {
-        if (item && item.issue_number) {
-          const k = String(item.issue_number).trim()
-          const num = item.actual_number !== undefined && item.actual_number !== null && !isNaN(parseInt(item.actual_number, 10))
-            ? parseInt(item.actual_number, 10)
-            : null
-          let res: "big" | "small" | null = null
-          if (num !== null) res = num >= 5 ? "big" : "small"
-          else if (item.actual_result || item.result_type) {
-            const r = String(item.actual_result || item.result_type).toLowerCase().trim()
-            if (r === "big" || r === "small") res = r as ("big" | "small")
-          }
-          if (!res) return
-
-          this.historyBuffer.set(k, {
-            issue_number: k,
-            actual_result: res,
-            actual_number: num,
-            predicted_type: item.predicted_type || item.predictedType || null,
-            tier: item.tier || item.status || null
-          })
+      for (let idx = 0; idx < history.length; idx++) {
+        const item = history[idx]
+        if (!item || !item.issue_number) continue
+        const k = String(item.issue_number).trim()
+        const num = item.actual_number !== undefined && item.actual_number !== null && !isNaN(parseInt(item.actual_number, 10))
+          ? parseInt(item.actual_number, 10)
+          : null
+        let res: "big" | "small" | null = null
+        if (num !== null) res = num >= 5 ? "big" : "small"
+        else if (item.actual_result || item.result_type) {
+          const r = String(item.actual_result || item.result_type).toLowerCase().trim()
+          if (r === "big" || r === "small") res = r as ("big" | "small")
         }
-      })
+        if (!res) continue
+
+        this.historyBuffer.set(k, {
+          issue_number: k,
+          actual_result: res,
+          actual_number: num,
+          predicted_type: item.predicted_type || item.predictedType || null,
+          tier: item.tier || item.status || null,
+          stake_units: item.stake_units || null
+        })
+      }
 
       if (this.historyBuffer.size > 5000) {
         const keys = Array.from(this.historyBuffer.keys())
@@ -1140,40 +1195,39 @@ export class PredictionEngine {
         try {
           const aI = BigInt(a.issue_number), bI = BigInt(b.issue_number)
           return aI > bI ? 1 : (aI < bI ? -1 : 0)
-        } catch (e) {
+        } catch {
           return String(a.issue_number).localeCompare(String(b.issue_number))
         }
       })
       this._cachedSortedBuffer = sorted
       validHistory = sorted.slice(-120)
+    } else {
+      this._cachedSortedBuffer = []
     }
 
     let currentLevel = 1
-    let isStopLossReset = false
+    let isStopLossReset = !!options?.isStopLossReset
     if (options && options.recoveryLevel && [1, 2, 3].includes(options.recoveryLevel)) {
-      currentLevel = options.recoveryLevel
+      currentLevel = options.recoveryLevel === 3 ? 2 : options.recoveryLevel
     } else if (options && (options.enableRecovery || options.autoRecovery) && Array.isArray(validHistory) && validHistory.length > 0) {
       let trailingLosses = 0
       for (let k = validHistory.length - 1; k >= 0; k--) {
         const row = validHistory[k]
         if (!row) continue
+        if (row.tier === "PASS" || row.stake_units === "0U") continue
         const predType = (row.predicted_type || row.predictedType || "").toUpperCase()
         let actRes = (row.actual_result || row.result_type || "").toUpperCase()
         if (!actRes && row.actual_number !== null && row.actual_number !== undefined && !isNaN(row.actual_number)) {
           actRes = Number(row.actual_number) >= 5 ? "BIG" : "SMALL"
         }
         if ((predType === "BIG" || predType === "SMALL") && (actRes === "BIG" || actRes === "SMALL")) {
-          if (predType === actRes) {
-            break
-          } else {
-            trailingLosses++
-          }
+          if (predType === actRes) break
+          trailingLosses++
         }
       }
       if (trailingLosses === 1) {
         currentLevel = 2
       } else if (trailingLosses >= 2) {
-        // Hard Stop-Loss Reset! Capped strictly at Level 2 (max -3U drawdown shield).
         currentLevel = 1
         isStopLossReset = true
       } else {
@@ -1188,21 +1242,22 @@ export class PredictionEngine {
 
       return {
         prediction: fallbackPred,
-        confidence: 58,
+        confidence: 52,
         status: "CLEARED",
         tier: "STANDARD",
         recommendedStake: "1U",
+        executionAction: "BET",
         recoveryLevel: 1,
         regimeEntropyThreshold: 0.88,
         holdAnalysis: undefined,
-        statusReason: `Active real-time quantum inference (${validHistory.length} rounds buffered)`,
-        strategy: "Active Meta-Learner",
-        reason: "Active real-time consensus",
-        bigProb: fallbackPred === "BIG" ? 58 : 42,
-        smallProb: fallbackPred === "SMALL" ? 58 : 42,
+        statusReason: `Warm-up buffer (${validHistory.length}/5 settled rounds) — 1U Base Initialization`,
+        strategy: "ASTRA PRO v6.1 Warmup Momentum",
+        reason: `Warm-up buffer (${validHistory.length}/5 settled rounds)`,
+        bigProb: 50,
+        smallProb: 50,
         luckyDigits: fallbackPred === "BIG" ? [7, 8] : [2, 3],
         digitProbs: { 0: 10, 1: 10, 2: 10, 3: 10, 4: 10, 5: 10, 6: 10, 7: 10, 8: 10, 9: 10 },
-        regime: "trending",
+        regime: "synchronizing",
         volatility: "0.48",
         entropy: "0.50",
         permutationEntropy: "0.50",
@@ -1214,10 +1269,7 @@ export class PredictionEngine {
       }
     }
 
-    const tokens = validHistory.map(d => {
-      const r = (d.actual_result || d.result_type).toLowerCase()
-      return r === "big" ? 1 : 0
-    })
+    const tokens = validHistory.map(d => (d.actual_result || d.result_type).toLowerCase() === "big" ? 1 : 0)
     const numSeq = validHistory
       .map(h => h.actual_number)
       .filter(n => n !== null && n !== undefined && !isNaN(n))
@@ -1228,7 +1280,6 @@ export class PredictionEngine {
     const spectral = this._computeSpectralHarmonics(tokens)
 
     this._updateDynamicSelfLearning(validHistory)
-    this._updatePlattParameters(validHistory)
 
     const rawSub = this._computeRawSubmodels(validHistory)
     const subResults: SubResult[] = []
@@ -1244,14 +1295,14 @@ export class PredictionEngine {
       }
 
       let effectiveWeight = tr.weight
-      if (regimeCheck.hurstH >= 0.53) {
-        if (name === "dragonMomentum") effectiveWeight *= 2.2
-        else if (name === "latentTrajectory") effectiveWeight *= 1.8
-        else if (name === "kneserNeyLM") effectiveWeight *= 0.25
-        else if (name === "parityHarmonic") effectiveWeight *= 0.25
+      if (regimeCheck.hurstH >= 0.535) {
+        if (name === "dragonMomentum") effectiveWeight *= 1.8
+        else if (name === "latentTrajectory") effectiveWeight *= 1.5
+        else if (name === "kneserNeyLM") effectiveWeight *= 0.4
+        else if (name === "parityHarmonic") effectiveWeight *= 0.4
       } else if (regimeCheck.hurstH >= 0.48 && regimeCheck.hurstH <= 0.52) {
-        if (name === "kneserNeyLM") effectiveWeight *= 1.4
-        else if (name === "parityHarmonic") effectiveWeight *= 1.4
+        if (name === "kneserNeyLM") effectiveWeight *= 1.3
+        else if (name === "parityHarmonic") effectiveWeight *= 1.3
         else if (name === "dragonMomentum") effectiveWeight *= 0.9
       }
 
@@ -1296,8 +1347,8 @@ export class PredictionEngine {
     const recentNums = numSeq.slice(-20)
     const counts = new Array(10).fill(0)
     recentNums.forEach(n => { if (n >= 0 && n <= 9) counts[n]++ })
-    const probs = counts.filter(c => c > 0).map(c => c / recentNums.length)
-    const shannonEntropy = -probs.reduce((sum, p) => sum + p * Math.log2(p), 0) / Math.log2(10)
+    const probs = counts.filter(c => c > 0).map(c => c / (recentNums.length || 1))
+    const shannonEntropy = probs.length > 0 ? (-probs.reduce((sum, p) => sum + p * Math.log2(p), 0) / Math.log2(10)) : 1.0
     const permEntropy = this._calculatePermutationEntropy(numSeq.slice(-15))
 
     const rawEnsembleScore = this._evaluateMetaLearner(subResults, {
@@ -1314,22 +1365,18 @@ export class PredictionEngine {
 
     const calibratedP = this._plattCalibrate(rawEnsembleScore)
 
-    // =========================================================================
-    // CONCENTRATED SYSTEM ARCHITECTURE:
-    // 1. THE OBSERVER (Result Analysis & 5-Round Number Pattern Analyzer)
-    // 2. THE META LEARNER (Synergy, Dynamic Weighting & Platt Calibration)
-    // 3. THE LAST DECISIONS MODEL (Executive Decision & Empirical Lucky Digits)
-    // =========================================================================
-
-    // -------------------------------------------------------------------------
-    // 1. THE OBSERVER: Deep Empirical Pattern Analysis across 5k Buffer
-    // -------------------------------------------------------------------------
     const fullBuffer = (this._cachedSortedBuffer && this._cachedSortedBuffer.length > 0)
       ? this._cachedSortedBuffer
-      : ((Array.isArray(validHistory) && validHistory.length > 0) ? validHistory : [])
-    const fullTokens = fullBuffer.map(d => (d.actual_result || d.result_type).toLowerCase() === "big" ? 1 : 0)
-    const fullNumSeq = fullBuffer.map(h => (h.actual_number !== null && h.actual_number !== undefined && !isNaN(h.actual_number)) ? parseInt(h.actual_number, 10) : 4)
-    const totalHistoryLen = fullNumSeq.length
+      : validHistory
+    const totalHistoryLen = fullBuffer.length
+    const fullTokens = new Uint8Array(totalHistoryLen)
+    const fullNumSeq = new Uint8Array(totalHistoryLen)
+    for (let i = 0; i < totalHistoryLen; i++) {
+      const it = fullBuffer[i]
+      fullTokens[i] = (it.actual_result || it.result_type || "").toLowerCase() === "big" ? 1 : 0
+      const dVal = (it.actual_number !== null && it.actual_number !== undefined && !isNaN(it.actual_number)) ? parseInt(it.actual_number, 10) : 4
+      fullNumSeq[i] = Math.max(0, Math.min(9, dVal))
+    }
 
     const lastNum = numSeq.length > 0 ? numSeq[numSeq.length - 1] : 4
     const prevNum = numSeq.length >= 2 ? numSeq[numSeq.length - 2] : lastNum
@@ -1342,14 +1389,12 @@ export class PredictionEngine {
       last5Nums[4] !== undefined ? last5Nums[4] - last5Nums[3] : 0
     ]
 
-    // 1A. Cluster Deficit / Surplus Pattern (S5)
     let clusterLogit = 0.0
-    if (s5 <= 14) clusterLogit = +0.20
-    else if (s5 <= 19) clusterLogit = +0.11
-    else if (s5 >= 31) clusterLogit = -0.26
-    else if (s5 >= 26) clusterLogit = -0.18
+    if (s5 <= 13) clusterLogit = +0.18
+    else if (s5 <= 17) clusterLogit = +0.09
+    else if (s5 >= 32) clusterLogit = -0.18
+    else if (s5 >= 28) clusterLogit = -0.09
 
-    // 1B. Multi-Scale Holographic Historical Pattern Matching across full Supabase dataset (Scale-5 + Scale-3)
     let wBig5 = 0, wSmall5 = 0, matchCount5 = 0
     let wBig3 = 0, wSmall3 = 0, matchCount3 = 0
     const empiricalDigitScores = new Array(10).fill(0)
@@ -1366,17 +1411,19 @@ export class PredictionEngine {
       const nextTok = fullTokens[j + 1]
       const nextDig = fullNumSeq[j + 1]
 
-      // 1st-Order Markov transition stats from lastNum
       if (curDig === lastNum) {
         if (nextTok === 1) markovFollowBig++; else markovFollowSmall++
         if (nextDig >= 0 && nextDig <= 9) markovDigitTransitions[nextDig]++
       }
 
-      // Scale-5 Meso pattern matching (needs at least 5 rounds prior to j+5)
-      if (j <= totalHistoryLen - 6) {
+      if (j <= totalHistoryLen - 6 && last5Nums.length === 5) {
         let dist5 = 0
-        for (let k = 0; k < 5; k++) dist5 += Math.abs(fullNumSeq[j + k] - last5Nums[k])
-        const sumDiff5 = Math.abs((fullNumSeq[j] + fullNumSeq[j+1] + fullNumSeq[j+2] + fullNumSeq[j+3] + fullNumSeq[j+4]) - s5)
+        let sum5Window = 0
+        for (let k = 0; k < 5; k++) {
+          dist5 += Math.abs(fullNumSeq[j + k] - last5Nums[k])
+          sum5Window += fullNumSeq[j + k]
+        }
+        const sumDiff5 = Math.abs(sum5Window - s5)
 
         if (dist5 <= 6 || (sumDiff5 <= 3 && dist5 <= 8)) {
           const outcomeTok = fullTokens[j + 5]
@@ -1391,11 +1438,14 @@ export class PredictionEngine {
         }
       }
 
-      // Scale-3 Micro pattern matching (triad trajectory)
-      if (j <= totalHistoryLen - 4) {
+      if (j <= totalHistoryLen - 4 && last3Nums.length === 3) {
         let dist3 = 0
-        for (let k = 0; k < 3; k++) dist3 += Math.abs(fullNumSeq[j + k] - last3Nums[k])
-        const sumDiff3 = Math.abs((fullNumSeq[j] + fullNumSeq[j+1] + fullNumSeq[j+2]) - s3)
+        let sum3Window = 0
+        for (let k = 0; k < 3; k++) {
+          dist3 += Math.abs(fullNumSeq[j + k] - last3Nums[k])
+          sum3Window += fullNumSeq[j + k]
+        }
+        const sumDiff3 = Math.abs(sum3Window - s3)
 
         if (dist3 <= 3 || (sumDiff3 <= 2 && dist3 <= 5)) {
           const outcomeTok = fullTokens[j + 3]
@@ -1417,77 +1467,64 @@ export class PredictionEngine {
 
     let patternLogit = 0.0
     if (wBig + wSmall > 0) {
-      const pPat = (wBig + 0.5) / (wBig + wSmall + 1.0)
-      patternLogit = (pPat - 0.5) * 0.46
+      const pPat = (wBig + 3.0) / (wBig + wSmall + 6.0)
+      patternLogit = (pPat - 0.5) * 0.55
     }
 
-    // 1C. Rhythm Flow Analysis (Dragon Momentum Protocol & Chop Continuity)
     let rhythmLogit = 0.0
     if (curStreak >= 6) {
-      rhythmLogit = (lastToken === 1 ? +0.32 : -0.32)
+      rhythmLogit = (lastToken === 1 ? +0.34 : -0.34)
     } else if (curStreak >= 3) {
-      rhythmLogit = (lastToken === 1 ? +0.22 : -0.22)
+      rhythmLogit = (lastToken === 1 ? +0.24 : -0.24)
     } else if (is22Pair) {
       rhythmLogit = (lastToken === 1 ? -0.22 : +0.22)
     } else if (curStreak === 1 && curAlts >= 2) {
-      rhythmLogit = (lastToken === 1 ? -0.18 : +0.18)
+      rhythmLogit = (lastToken === 1 ? -0.20 : +0.20)
     }
 
-    // 1D. Macro 20 Equilibrium Rhythm
     const bigsIn20 = rawSub.macro20Rhythm && rawSub.macro20Rhythm.bigsIn20 !== undefined ? rawSub.macro20Rhythm.bigsIn20 : 10
     let macroLogit = 0.0
-    if (bigsIn20 >= 14) macroLogit = -0.22
-    else if (bigsIn20 <= 6) macroLogit = +0.22
-    else if (bigsIn20 >= 12) macroLogit = -0.11
-    else if (bigsIn20 <= 8) macroLogit = +0.11
+    if (bigsIn20 >= 14) macroLogit = -0.20
+    else if (bigsIn20 <= 6) macroLogit = +0.20
+    else if (bigsIn20 >= 12) macroLogit = -0.10
+    else if (bigsIn20 <= 8) macroLogit = +0.10
 
-    // Anti-Collinear Mean-Reversion Clamping (Prevents Gambler's Fallacy runaway lock)
-    let meanRevPrior = Math.max(-0.25, Math.min(0.25, 0.55 * clusterLogit + 0.45 * macroLogit))
-    // When in an active streak (curStreak >= 2), NEVER allow mean reversion to fight the dragon!
+    let meanRevPrior = Math.max(-0.22, Math.min(0.22, 0.55 * clusterLogit + 0.45 * macroLogit))
     if (curStreak >= 2) {
       meanRevPrior = (lastToken === 1) ? Math.max(0.0, meanRevPrior) : Math.min(0.0, meanRevPrior)
     }
-    // When on active Recovery Levels (L2 & L3), completely suppress mean-reversion counter-trend bets
     if (currentLevel >= 2) {
       meanRevPrior = 0.0
     }
 
-    // 1E. 5-Round Trajectory Delta Slope
     const netDelta = d5.reduce((a, b) => a + b, 0)
-    const trajectoryLogit = Math.max(-0.12, Math.min(0.12, netDelta * 0.02))
+    const trajectoryLogit = Math.max(-0.10, Math.min(0.10, netDelta * 0.018))
 
-    // 1F. 2-Gram Triad Markov Transition
     let triadLogit = 0.0
     if (totalHistoryLen >= 4) {
       const t1 = fullTokens[totalHistoryLen - 2], t2 = fullTokens[totalHistoryLen - 1]
       let bCount = 0, sCount = 0
-      const triadScanStart = Math.max(0, totalHistoryLen - 300)
+      const triadScanStart = Math.max(0, totalHistoryLen - 500)
       for (let j = triadScanStart; j < totalHistoryLen - 2; j++) {
         if (fullTokens[j] === t1 && fullTokens[j + 1] === t2) {
           if (fullTokens[j + 2] === 1) bCount++; else sCount++
         }
       }
       if (bCount + sCount >= 6) {
-        const diff = (bCount - sCount) / (bCount + sCount)
-        triadLogit = diff * 0.28
+        const pTriad = (bCount + 4.0) / (bCount + sCount + 8.0)
+        triadLogit = (pTriad - 0.5) * 0.65
       }
     }
 
-    // 1G. Dynamic 1st-Order Markov Digit-to-Token Prior
     let digitPrior = 0.0
     if (markovFollowBig + markovFollowSmall >= 6) {
-      const pMarkovBig = (markovFollowBig + 1) / (markovFollowBig + markovFollowSmall + 2)
-      digitPrior = Math.max(-0.16, Math.min(0.16, (pMarkovBig - 0.5) * 0.36))
+      const pMarkovBig = (markovFollowBig + 4.0) / (markovFollowBig + markovFollowSmall + 8.0)
+      digitPrior = Math.max(-0.16, Math.min(0.16, (pMarkovBig - 0.5) * 0.45))
     } else {
-      // Unbiased kinematic velocity: positive velocity aligns with higher numbers, negative with lower numbers
       const dVel = (lastNum - prevNum)
-      digitPrior = Math.max(-0.10, Math.min(0.10, dVel * 0.025))
+      digitPrior = Math.max(-0.08, Math.min(0.08, dVel * 0.02))
     }
 
-    // -------------------------------------------------------------------------
-    // 2. THE META LEARNER: Synergy Fusion & Anti-Loss Protection
-    // -------------------------------------------------------------------------
-    // 2A. Real Walk-Forward Consecutive Miss Tracker
     let decisionConsecutiveMisses = 0
     const testDepthDecision = Math.min(6, validHistory.length - 6)
     for (let k = 1; k <= testDepthDecision; k++) {
@@ -1498,71 +1535,44 @@ export class PredictionEngine {
 
       const subHist = validHistory.slice(0, targetIdx)
       if (subHist.length < 5) break
-      const pastTokens = subHist.map(d => (d.actual_result || d.result_type).toLowerCase() === "big" ? 1 : 0)
-      const pN = pastTokens.length
-      const pLast = pastTokens[pN - 1]
+      const pN = subHist.length
+      const pLast = (subHist[pN - 1].actual_result || subHist[pN - 1].result_type || "").toLowerCase() === "big" ? 1 : 0
       let pStreak = 1
       for (let j = pN - 2; j >= 0; j--) {
-        if (pastTokens[j] === pLast) pStreak++; else break
+        const tj = (subHist[j].actual_result || subHist[j].result_type || "").toLowerCase() === "big" ? 1 : 0
+        if (tj === pLast) pStreak++; else break
       }
       const pLogit = (pStreak >= 3 ? (pLast === 1 ? +0.20 : -0.20) : (pStreak === 2 ? (pLast === 1 ? -0.20 : +0.20) : 0))
-      const pastPred = pLogit >= 0 ? "BIG" : "SMALL"
-      if (pastPred !== actual) {
-        decisionConsecutiveMisses++
-      } else {
-        break
+      if (pLogit === 0) continue
+      const pastPred = pLogit > 0 ? "BIG" : "SMALL"
+      if (pastPred !== actual) decisionConsecutiveMisses++
+      else break
+    }
+
+    const metaLogit = Math.max(-0.55, Math.min(0.55, (calibratedP - 0.50) * 1.40))
+    let fusedLogit = rhythmLogit + 0.50 * meanRevPrior + patternLogit + triadLogit + digitPrior + 0.40 * trajectoryLogit + metaLogit
+
+    if (currentLevel >= 2) {
+      if (curStreak >= 2) {
+        fusedLogit += (lastToken === 1 ? +0.22 : -0.22)
+      } else if (curAlts >= 2) {
+        fusedLogit += (lastToken === 1 ? -0.22 : +0.22)
       }
     }
 
-    // 2B. Meta-Learner Consensus Integration (MoE + Platt SGD calibration)
-    const metaLogit = Math.max(-0.35, Math.min(0.35, (calibratedP - 0.50) * 0.70))
-
-    // Base rate empirical prior: SMALL 51.90% vs BIG 48.10% (log(0.481/0.519) = -0.075)
-    const baseRatePrior = -0.075
-    let fusedLogit = rhythmLogit + meanRevPrior + patternLogit + triadLogit + digitPrior + trajectoryLogit + metaLogit + baseRatePrior
-
-    // 2C. Anti-Sticky Circuit Breaker (Eliminates the "keeps going for only one thing" lock)
-    let predStreak = 0
-    let lastPredSide: string | null = null
-    for (let k = fullBuffer.length - 1; k >= Math.max(0, fullBuffer.length - 8); k--) {
-      const pt = (fullBuffer[k].predicted_type || "").toUpperCase()
-      if (pt === "BIG" || pt === "SMALL") {
-        if (lastPredSide === null) lastPredSide = pt
-        if (pt === lastPredSide) predStreak++; else break
-      }
-    }
-    if (predStreak >= 3 && lastPredSide) {
-      const stickyDamp = (lastPredSide === "BIG") ? -0.22 * (predStreak - 2) : +0.22 * (predStreak - 2)
-      fusedLogit += Math.max(-0.45, Math.min(0.45, stickyDamp))
-    }
-
-    // 2D. ACLR Anti-Drawdown Risk Shield
     if (decisionConsecutiveMisses >= 2) {
-      fusedLogit *= 0.70 // Dampen aggression under loss streak
+      fusedLogit *= 0.78
     }
 
-    let pFusedBig = 1.0 / (1.0 + Math.exp(-fusedLogit))
+    const pFusedBig = 1.0 / (1.0 + Math.exp(-fusedLogit))
 
-    // -------------------------------------------------------------------------
-    // 3. THE LAST DECISIONS MODEL: Final Executive Call & Empirical Lucky Digits
-    // -------------------------------------------------------------------------
     let prediction: "BIG" | "SMALL" = pFusedBig >= 0.50 ? "BIG" : "SMALL"
-    // Tie de-biasing
     if (Math.abs(pFusedBig - 0.50) < 0.001) {
       prediction = (lastToken === 1) ? "SMALL" : "BIG"
     }
 
-    // SAFETY-FIRST RECOVERY PROTOCOL (Levels 2 & 3):
-    // Never fight a dragon or established chop on recovery! Protect bankroll with highest probability direction!
-    if (currentLevel >= 2) {
-      if (curStreak >= 2) {
-        prediction = (lastToken === 1) ? "BIG" : "SMALL"
-      } else if (curAlts >= 2) {
-        prediction = (lastToken === 1) ? "SMALL" : "BIG"
-      }
-    }
-
-    let margin = Math.abs(pFusedBig - 0.50)
+    const dominantProb = Math.max(pFusedBig, 1.0 - pFusedBig)
+    const absLogit = Math.abs(fusedLogit)
 
     const patternDesc = curStreak >= 6
       ? `Runaway Dragon Climax (${curStreak}x ${lastToken === 1 ? "BIG" : "SMALL"})`
@@ -1577,40 +1587,44 @@ export class PredictionEngine {
               : `Multi-Scale Pattern Resonance`))))
 
     const regimeEntropyThreshold = this._getRegimeEntropyThreshold(regimeCheck, curStreak, curAlts, is22Pair, this._detectBrokenSymmetryPattern(tokens))
-    const dominantProb = Math.max(pFusedBig, 1.0 - pFusedBig)
     const conformalDecision = this.conformalGator.evaluateSignal(dominantProb, shannonEntropy, regimeCheck.hurstH, regimeEntropyThreshold)
 
-    const isSniper = (currentLevel === 1) && Math.abs(fusedLogit) >= 0.38 && decisionConsecutiveMisses <= 1 && curStreak < 5 && matchCount >= 4
+    let agreeCount = 0
+    let decisiveCount = 0
+    for (let i = 0; i < subResults.length; i++) {
+      if (Math.abs(subResults[i].prob - 0.50) < 1e-4) continue
+      decisiveCount++
+      if (subResults[i].pred === prediction) agreeCount++
+    }
+    const subAgreement = decisiveCount > 0 ? agreeCount / decisiveCount : 0.5
+
+    const isSniper = (currentLevel === 1) && absLogit >= 0.36 && decisionConsecutiveMisses <= 1 && curStreak < 4 && subAgreement >= 0.55 && !regimeCheck.isWhiteNoise
     const status: StatusType = "CLEARED"
 
-    const confidence = (isSniper || currentLevel >= 2)
-      ? Math.max(76, Math.min(this.maxConfidence, Math.round(54 + margin * 140)))
-      : Math.max(52, Math.min(this.maxConfidence, Math.round(50 + margin * 85)))
+    const confidence = Math.max(52, Math.min(this.maxConfidence, Math.round(50 + (dominantProb - 0.50) * 120)))
 
-    const executionAction: "BET" | "PASS" = (confidence >= 68 || isSniper || currentLevel >= 2) ? "BET" : "PASS"
+    const isWeakCoinFlip = absLogit < 0.14
+    const isNoisySkip = (regimeCheck.isWhiteNoise && absLogit < 0.28) || (shannonEntropy > regimeEntropyThreshold && absLogit < 0.24)
+    const executionAction: "BET" | "PASS" = (isSniper || (!isWeakCoinFlip && !isNoisySkip)) ? "BET" : "PASS"
 
     let tier: SignalTier = "STANDARD"
     let recommendedStake = "1U"
     let statusReason = ""
 
-    if (currentLevel === 3) {
-      tier = "MAX-COVER-L3"
-      recommendedStake = "2U"
-      statusReason = `🔥 ASTRA PRO v6.0 [LEVEL 3 MAX COVER]: 2U bankroll-safe cover (${(Math.max(pFusedBig, 1 - pFusedBig) * 100).toFixed(0)}% conviction) in ${regimeCheck.regimeName} [Stop-loss hard cap at L3, no L4]`
-    } else if (currentLevel === 2) {
-      tier = "RECOVERY-L2"
-      recommendedStake = "2U"
-      statusReason = `🛡️ ASTRA PRO v6.0 [LEVEL 2 RECOVERY]: 2U trend-shielded recovery cover (${(Math.max(pFusedBig, 1 - pFusedBig) * 100).toFixed(0)}% conviction) in ${regimeCheck.regimeName}`
-    } else if (isSniper) {
-      tier = "SNIPER"
-      recommendedStake = "2U"
-      statusReason = `🎯 ASTRA PRO v6.0 Ultra-Sniper: ${patternDesc} (${(Math.max(pFusedBig, 1 - pFusedBig) * 100).toFixed(0)}% conviction) in ${regimeCheck.regimeName} [2U Stake]`
-    } else if (executionAction === "PASS") {
+    if (executionAction === "PASS") {
       tier = "PASS"
       recommendedStake = "0U"
       statusReason = isStopLossReset
-        ? `⏸️ ASTRA PRO v6.0 [PASS - 0U]: Stop-loss reset cooldown, low conviction (${confidence}% < 68% gate), holding bankroll`
-        : `⏸️ ASTRA PRO v6.0 [PASS - 0U]: Low conviction (${confidence}% < 68% gate), holding bankroll to eliminate negative churn`
+        ? `⏸️ ASTRA PRO v6.0 [PASS - 0U]: Stop-loss reset cooldown, low edge (${confidence}%), protecting bankroll`
+        : `⏸️ ASTRA PRO v6.0 [PASS - 0U]: Low edge / ${regimeCheck.isWhiteNoise ? "white-noise" : "high-entropy"} filter (${confidence}%), holding bankroll`
+    } else if (currentLevel >= 2) {
+      tier = "RECOVERY-L2"
+      recommendedStake = "2U"
+      statusReason = `🛡️ ASTRA PRO v6.0 [LEVEL 2 RECOVERY]: 2U trend-shielded recovery cover (${(dominantProb * 100).toFixed(0)}% conviction) in ${regimeCheck.regimeName}`
+    } else if (isSniper) {
+      tier = "SNIPER"
+      recommendedStake = "2U"
+      statusReason = `🎯 ASTRA PRO v6.0 Ultra-Sniper: ${patternDesc} (${(dominantProb * 100).toFixed(0)}% conviction) in ${regimeCheck.regimeName} [2U Stake]`
     } else if (isStopLossReset) {
       tier = "RESET-L1"
       recommendedStake = "1U"
@@ -1618,15 +1632,13 @@ export class PredictionEngine {
     } else {
       tier = "STANDARD"
       recommendedStake = "1U"
-      statusReason = `⚡ ASTRA PRO v6.0: ${patternDesc} (${(Math.max(pFusedBig, 1 - pFusedBig) * 100).toFixed(0)}% conviction) in ${regimeCheck.regimeName} [1U Stake]`
+      statusReason = `⚡ ASTRA PRO v6.0: ${patternDesc} (${(dominantProb * 100).toFixed(0)}% conviction) in ${regimeCheck.regimeName} [1U Stake]`
     }
 
-    // ASTRA Dual Lucky Digits Engine: Fusing Harmonic Transitions, Locality Clustering, & Markov Resonance
     const candidatePool: number[] = prediction === "BIG" ? [5, 6, 7, 8, 9] : [0, 1, 2, 3, 4]
     const isSameSide = (prediction === "BIG" && lastNum >= 5) || (prediction === "SMALL" && lastNum < 5)
     const v = Math.max(-3, Math.min(3, lastNum - prevNum))
 
-    // Frequency in recent window (last 25 draws)
     const recentNums25 = numSeq.slice(-25)
     const freq: Record<number, number> = {}
     candidatePool.forEach(c => { freq[c] = recentNums25.filter(x => x === c).length })
@@ -1648,17 +1660,15 @@ export class PredictionEngine {
       let structuralScore = 0
 
       if (isSameSide) {
-        // High locality & repeat within same class (52% within distance 2)
         const dist = Math.abs(d - lastNum)
         const gaussian = Math.exp(-(dist * dist) / (2 * 1.6 * 1.6))
         structuralScore += gaussian * 2.5
-        if (d === lastNum) structuralScore += 0.9 // Repeat bonus (8.7% empirical)
-        if (dist === 1) structuralScore += 0.5    // Step-1 run bonus
+        if (d === lastNum) structuralScore += 0.9
+        if (dist === 1) structuralScore += 0.5
         const target = lastNum + 0.35 * v
         const driftDist = Math.abs(d - target)
         structuralScore += Math.exp(-(driftDist * driftDist) / (2 * 2.0 * 2.0)) * 1.0
       } else {
-        // Class transition: harmonic resonance (+5) and complement (9 - n)
         if (d === harmonicMirror) structuralScore += 2.2
         if (d === compMirror) structuralScore += 2.0
         const boundary = (prediction === "BIG" ? 5 : 4)
@@ -1673,18 +1683,33 @@ export class PredictionEngine {
     candidatePool.sort((a, b) => (astraScores[b] || 0) - (astraScores[a] || 0))
     const luckyDigits: [number, number] = [candidatePool[0], candidatePool[1]]
 
-    const digitScores: Record<number, number> = {}
+    let totalAllE = 0, totalAllM = 0
+    for (let d = 0; d <= 9; d++) {
+      totalAllE += empiricalDigitScores[d] || 0
+      totalAllM += markovDigitTransitions[d] || 0
+    }
+    const rawDigitScores: number[] = new Array(10)
+    let rawSum = 0
     for (let d = 0; d <= 9; d++) {
       const inPool = candidatePool.includes(d)
-      const baseScore = inPool ? (astraScores[d] || 1.0) + 3.0 : 0.8
-      const gDist = Math.abs(d - (prediction === "BIG" ? 7 : 2))
-      const gW = Math.exp(-(gDist * gDist) / (2 * 2.5 * 2.5))
-      digitScores[d] = (empiricalDigitScores[d] || 0) + (markovDigitTransitions[d] || 0) + baseScore + 1.5 * gW
+      const normAllE = totalAllE > 0 ? (empiricalDigitScores[d] || 0) / totalAllE : 0.1
+      const normAllM = totalAllM > 0 ? (markovDigitTransitions[d] || 0) / totalAllM : 0.1
+      const sideMass = inPool ? dominantProb : (1.0 - dominantProb)
+      const astraW = inPool ? (astraScores[d] || 1.0) : 0.4
+      rawDigitScores[d] = sideMass * (0.45 * astraW + 1.5 * normAllE + 1.5 * normAllM + 0.3)
+      rawSum += rawDigitScores[d]
     }
-    const totalDigitScore = Object.values(digitScores).reduce((a, b) => a + b, 0) || 1
     const digitProbs: Record<number, number> = {}
+    let pctSum = 0
+    let maxIdx = 0
     for (let d = 0; d <= 9; d++) {
-      digitProbs[d] = Math.round((digitScores[d] / totalDigitScore) * 100)
+      const pct = Math.round((rawDigitScores[d] / (rawSum || 1)) * 100)
+      digitProbs[d] = pct
+      pctSum += pct
+      if (rawDigitScores[d] > rawDigitScores[maxIdx]) maxIdx = d
+    }
+    if (pctSum !== 100) {
+      digitProbs[maxIdx] = Math.max(0, digitProbs[maxIdx] + (100 - pctSum))
     }
 
     const prngAudit = this._auditPRNGStructure(numSeq.slice(-60))
@@ -1727,7 +1752,7 @@ export class PredictionEngine {
       prngForensics: prngAudit,
       conformalRisk: conformalDecision,
       metaLearnerMetrics: {
-        moeExpert: this.moeRouter.expertNames[0],
+        moeExpert: this._lastActiveExpert,
         runsZ: runsTest.runsZ,
         fourierPeriod: spectral.dominantPeriod,
         plattParameters: { a: this.plattA, b: this.plattB },
@@ -1808,13 +1833,13 @@ export class PredictionEngine {
         hold_rate: `${holdAudit.holdRatePercent}%`,
         avoided_losses: holdAudit.avoidedLosses,
         missed_wins: holdAudit.missedWins,
-        protection_efficiency_percent: `${holdAudit.protectionEfficiencyPercent}%`,
+        hold_protection_efficiency: `${holdAudit.protectionEfficiencyPercent}%`,
         regime_breakdown: holdAudit.regimeBreakdown
       },
       recommendations: regime.isWhiteNoise
-        ? "Regime classified as White Noise. Holding bets to protect capital."
+        ? "Regime classified as White Noise. Filtering low-conviction bets to protect capital."
         : (regime.regimeName === "trending"
-          ? "Persistent trend detected (H >= 0.53). Boosting Latent Trajectory EMA and Dragon momentum."
+          ? "Persistent trend detected (H >= 0.535). Boosting Latent Trajectory EMA and Dragon momentum."
           : "Mixed/oscillatory regime detected. Utilizing Spectral Fourier and harmonic transitions.")
     }
   }

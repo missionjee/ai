@@ -162,7 +162,7 @@ def compute_entropy_suite(series):
     """
     Returns a unified feature dictionary containing all information-theoretic metrics.
     """
-    clean_series = [float(x) for x in series if x is not null_check(x)]
+    clean_series = [float(x) for x in series if null_check(x)]
     if len(clean_series) < 6:
         return {
             "shannon_entropy_10": 1.0,

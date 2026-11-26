@@ -86,6 +86,14 @@ begin
         );
     end if;
 
+    if v_user.active_device_id is not null and v_user.active_device_id <> p_device_id then
+        return json_build_object(
+            'success', false,
+            'code', 'DEVICE_LOCKED',
+            'message', 'This license key is already locked to another device. Ask an administrator to reset the device lock.'
+        );
+    end if;
+
     -- Bind device to user account (Single Device Enforcement)
     update public.user_profiles
     set 
@@ -277,11 +285,7 @@ drop policy if exists "Allow read access to token_ledger" on public.token_ledger
 drop policy if exists "Allow insert access to token_ledger" on public.token_ledger;
 drop policy if exists "Allow delete access to token_ledger" on public.token_ledger;
 
--- Read policies
-create policy "Allow read access to user_profiles" on public.user_profiles for select using (true);
-create policy "Allow read access to token_ledger" on public.token_ledger for select using (true);
-
--- Strict service_role write access
+-- Strict service_role write/read access (users access only via SECURITY DEFINER RPCs)
 create policy "Service role full access on user_profiles" on public.user_profiles 
     for all 
     using (auth.role() = 'service_role') 
@@ -294,8 +298,7 @@ create policy "Service role full access on token_ledger" on public.token_ledger
 
 -- Grant schema access
 grant usage on schema public to anon, authenticated, service_role;
-grant select on public.user_profiles to anon, authenticated;
-grant select on public.token_ledger to anon, authenticated;
+revoke all on public.user_profiles, public.token_ledger from anon, authenticated;
 grant all on all tables in schema public to service_role;
 
 -- Grant execution ONLY to safe client RPCs
@@ -317,7 +320,7 @@ create table if not exists public.global_signals (
     confidence integer not null,           -- 50 to 95
     status text not null,                  -- 'SNIPER', 'CLEARED', 'HOLD'
     lucky_digits integer[] default '{}',   -- e.g. [7, 8]
-    stake_units text default '1U',         -- 'PASS', '1U', '2U', '3U'
+    stake_units text default '1U',         -- '0U', '1U', '2U'
     strategy text,                         -- Leading model name
     reason text,                           -- Signal justification
     big_prob integer default 50,
@@ -325,13 +328,16 @@ create table if not exists public.global_signals (
     regime text default 'balanced',
     pattern text default 'Standard',
     is_sniper boolean default false,
-    engine_version text default 'v8.1',    -- 'v8.1' isolates clean sniper tracking from pre-v8.0 loose gate rounds
+    engine_version text default 'gpt 6 astra',
     actual_result text,                    -- 'big' or 'small' (updated upon settlement)
     actual_number integer,                 -- 0 to 9
     created_at timestamptz default now()
 );
 
 create index if not exists idx_global_signals_issue on public.global_signals (issue_number desc);
+create index if not exists idx_global_signals_settled_wingo
+    on public.global_signals (issue_number desc)
+    where actual_number is not null and issue_number like '20%';
 
 -- Realtime Publication for instant sub-second WebSocket broadcast to all apps
 alter publication supabase_realtime add table public.global_signals;
@@ -350,11 +356,16 @@ create policy "Allow service update access to global_signals" on public.global_s
     for update 
     using (auth.role() = 'service_role');
 
--- Revoke direct anon select: Scrapers CANNOT read global_signals table directly via REST
-revoke select on public.global_signals from anon;
+create policy "Service role full access on global_signals" on public.global_signals
+    for all
+    using (auth.role() = 'service_role')
+    with check (auth.role() = 'service_role');
 
--- Auto-Pruning Trigger: Keeps table strictly at latest 5,000 rounds (FIFO Ring Buffer < 2.5 MB forever)
--- High-Performance Non-Blocking Pruning with Advisory Lock Protection
+-- Revoke direct anon/authenticated table access: Scrapers CANNOT read global_signals directly via REST
+revoke all on public.global_signals from anon, authenticated;
+grant all on public.global_signals to service_role;
+
+-- Auto-Pruning Trigger: Keeps strictly latest 5,000 WinGo ('20%') rounds without touching external records
 create or replace function public.prune_global_signals()
 returns trigger
 language plpgsql
@@ -364,22 +375,25 @@ declare
     v_cutoff_issue text;
     v_count integer;
 begin
-    -- Non-blocking advisory lock: prevents concurrent prune collisions and statement timeouts
     if not pg_try_advisory_xact_lock(749201) then
         return new;
     end if;
 
-    select count(*) into v_count from public.global_signals;
+    select count(*) into v_count
+    from public.global_signals
+    where issue_number like '20%';
+
     if v_count > 5000 then
-        -- Indexed offset lookup of 5000th issue_number (5k buffer)
         select issue_number into v_cutoff_issue
         from public.global_signals
+        where issue_number like '20%'
         order by issue_number desc
         offset 5000 limit 1;
 
         if v_cutoff_issue is not null then
             delete from public.global_signals
-            where issue_number < v_cutoff_issue;
+            where issue_number like '20%'
+              and issue_number < v_cutoff_issue;
         end if;
     end if;
     return new;
@@ -426,12 +440,31 @@ begin
         return json_build_object('success', false, 'error', 'DEVICE_MISMATCH', 'message', 'Key is active on another device');
     end if;
 
-    -- 3. Check if target signal exists in global_signals
+    -- 3. Check target signal BEFORE deducting any user token
     select * into v_signal
     from public.global_signals
     where issue_number = p_period;
 
-    -- 4. Check if already unlocked for this period by this user
+    if v_signal.issue_number is null or v_signal.predicted_type is null then
+        return json_build_object(
+            'success', true,
+            'status', 'SYNCING',
+            'tokens_balance', v_user.tokens_balance,
+            'signal', null
+        );
+    end if;
+
+    -- 4. 0U [PASS] filter signals never deduct tokens
+    if coalesce(v_signal.stake_units, '1U') = '0U' then
+        return json_build_object(
+            'success', true,
+            'status', 'UNLOCKED',
+            'tokens_balance', v_user.tokens_balance,
+            'signal', row_to_json(v_signal)
+        );
+    end if;
+
+    -- 5. Check if already unlocked for this period by this user
     select exists (
         select 1 from public.token_ledger
         where license_key = upper(trim(p_license_key))
@@ -439,7 +472,6 @@ begin
     ) into v_already_consumed;
 
     if not v_already_consumed then
-        -- Check token balance
         if v_user.tokens_balance < 1 then
             return json_build_object(
                 'success', false, 
@@ -449,38 +481,46 @@ begin
             );
         end if;
 
-        -- Deduct 1 token atomically
         update public.user_profiles
         set tokens_balance = tokens_balance - 1,
             last_active_at = now(),
             updated_at = now()
-        where license_key = upper(trim(p_license_key));
+        where license_key = upper(trim(p_license_key))
+        returning * into v_user;
 
-        -- Record in token ledger
-        v_prediction_type := case when v_signal.predicted_type is not null then v_signal.predicted_type else 'PENDING' end;
+        v_prediction_type := v_signal.predicted_type;
         insert into public.token_ledger (license_key, period_number, prediction_type, tokens_deducted, device_id)
         values (upper(trim(p_license_key)), p_period, v_prediction_type, 1, p_device_id);
-    end if;
-
-    -- 5. If signal not yet published by worker, return awaiting status
-    if v_signal.issue_number is null then
-        return json_build_object(
-            'success', true,
-            'status', 'SYNCING',
-            'tokens_balance', (select tokens_balance from public.user_profiles where license_key = upper(trim(p_license_key))),
-            'signal', null
-        );
     end if;
 
     -- 6. Return authorized signal and updated balance
     return json_build_object(
         'success', true,
         'status', 'UNLOCKED',
-        'tokens_balance', (select tokens_balance from public.user_profiles where license_key = upper(trim(p_license_key))),
+        'tokens_balance', v_user.tokens_balance,
         'signal', row_to_json(v_signal)
     );
 end;
 $$;
+
+-- Safe historical settled draws RPC (never exposes active/unsettled signals)
+create or replace function public.get_recent_settled_signals(
+    p_limit integer default 120
+)
+returns setof public.global_signals
+language sql
+security definer
+stable
+as $$
+    select *
+    from public.global_signals
+    where issue_number like '20%'
+      and actual_number is not null
+    order by issue_number desc
+    limit greatest(1, least(coalesce(p_limit, 120), 1000));
+$$;
+
+grant execute on function public.get_recent_settled_signals(integer) to anon, authenticated, service_role;
 
 -- ==============================================================================
 -- 9. AUTOMATED CASCADE DELETION & STORAGE LIFECYCLE MANAGEMENT

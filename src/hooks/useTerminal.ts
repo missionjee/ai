@@ -12,10 +12,7 @@ import { supabaseClient } from '@/services/supabase'
 import type { AppState, FilterType, HistoryEntry, PredictionResult, SignalTier } from '@/types'
 
 const API_LATEST = 'https://draw.ar-lottery01.com/WinGo/WinGo_1M/GetHistoryIssuePage.json'
-const PROXIES = [
-  (url: string) => `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
-  (url: string) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}`,
-]
+const RELAY_ENDPOINTS = ['/api/draw']
 const STORAGE_HISTORY_KEY = 'hiroto_history_cache_v4'
 const MAX_HISTORY = 100
 
@@ -37,21 +34,6 @@ function saveHistory(history: HistoryEntry[]): void {
   } catch {
     /* noop */
   }
-}
-
-function promiseAny<T>(promises: Promise<T>[]): Promise<T> {
-  return new Promise((resolve, reject) => {
-    let rejectedCount = 0
-    if (promises.length === 0) return reject(new Error('No promises provided'))
-    promises.forEach(p => {
-      p.then(resolve).catch(() => {
-        rejectedCount++
-        if (rejectedCount === promises.length) {
-          reject(new Error('All proxy promises rejected'))
-        }
-      })
-    })
-  })
 }
 
 function normalizeRemoteData(raw: any): HistoryEntry[] | null {
@@ -76,44 +58,25 @@ function normalizeRemoteData(raw: any): HistoryEntry[] | null {
 }
 
 async function fetchRemoteData(): Promise<{ data: HistoryEntry[] | null; isLive: boolean }> {
-  const timestamp = Date.now()
-  const targetUrl = API_LATEST.includes('?') ? `${API_LATEST}&ts=${timestamp}` : `${API_LATEST}?ts=${timestamp}`
-
-  // 1. Direct fetch first with fast timeout (CORS supported, ~300ms latency)
-  try {
-    const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), 2000)
-    const res = await fetch(targetUrl, { signal: controller.signal, cache: 'no-store' })
-    clearTimeout(timeout)
-    if (res.ok) {
-      const raw = await res.json()
-      const data = normalizeRemoteData(raw)
-      if (Array.isArray(data) && data.length > 0) {
-        return { data, isLive: true }
-      }
-    }
-  } catch {
-    /* fallback to parallel proxy race */
-  }
-
-  // 2. Fallback: Race proxies concurrently if direct fetch failed
-  try {
-    const proxyPromises = PROXIES.map(async proxyFn => {
+  // 1. Direct clean URL fetch (CORS natively allowed on upstream OSS, fast edge response)
+  for (const url of [API_LATEST, ...RELAY_ENDPOINTS]) {
+    try {
       const controller = new AbortController()
-      const timeout = setTimeout(() => controller.abort(), 2500)
-      const res = await fetch(proxyFn(targetUrl), { signal: controller.signal, cache: 'no-store' })
+      const timeout = setTimeout(() => controller.abort(), 3000)
+      const res = await fetch(url, { signal: controller.signal, cache: 'no-store' })
       clearTimeout(timeout)
-      if (!res.ok) throw new Error('Proxy HTTP error')
-      const raw = await res.json()
-      const data = normalizeRemoteData(raw)
-      if (Array.isArray(data) && data.length > 0) return data
-      throw new Error('Empty proxy data')
-    })
-    const data = await promiseAny(proxyPromises)
-    return { data, isLive: true }
-  } catch {
-    return { data: null, isLive: false }
+      if (res.ok) {
+        const raw = await res.json()
+        const data = normalizeRemoteData(raw)
+        if (Array.isArray(data) && data.length > 0) {
+          return { data, isLive: true }
+        }
+      }
+    } catch {
+      /* try next relay endpoint */
+    }
   }
+  return { data: null, isLive: false }
 }
 
 function ensureLuckyDigits(digits: any, predType?: string | null): [number, number] {
@@ -175,7 +138,8 @@ export function useTerminal() {
     const resolved = history.filter(h => {
       const hasNum = h.actual_number !== null && h.actual_number !== undefined
       const hasRes = h.actual_result !== null && h.actual_result !== undefined && String(h.actual_result).toLowerCase() !== 'waiting'
-      return (hasNum || hasRes) && h.predicted_type
+      const isPass = h.tier === 'PASS' || h.stake_units === '0U' || h.recommendedStake === '0U'
+      return (hasNum || hasRes) && h.predicted_type && !isPass
     })
     for (const h of resolved) {
       const num = (h.actual_number !== null && h.actual_number !== undefined && !isNaN(Number(h.actual_number)))
@@ -206,9 +170,9 @@ export function useTerminal() {
         if (item?.issue_number) historyMap.set(String(item.issue_number), item)
       })
 
-      // Always hydrate authoritative historical dataset from Supabase global_signals
+      // Hydrate recent authoritative historical dataset from Supabase global_signals
       try {
-        const cloudHistory = await supabaseClient.getRecentGlobalSignals(5000)
+        const cloudHistory = await supabaseClient.getRecentGlobalSignals(120)
         if (Array.isArray(cloudHistory)) {
           cloudHistory.forEach(s => {
             if (s?.issue_number) {
@@ -301,10 +265,17 @@ export function useTerminal() {
         })
       }
 
-      // Synchronize Target Period and Previous Period strictly with the latest settled draw
-      const currentTargetPeriod = latestSettledIssue
+      // Synchronize Target Period monotonically (never jumps backwards to cause duplicate charges)
+      const utcCurrentPeriod = PeriodHelper.getCurrentPeriod()
+      const candidateNextPeriod = latestSettledIssue
         ? PeriodHelper.getNextPeriod(latestSettledIssue)
-        : PeriodHelper.getCurrentPeriod()
+        : utcCurrentPeriod
+      let currentTargetPeriod = (!candidateNextPeriod || candidateNextPeriod < utcCurrentPeriod)
+        ? utcCurrentPeriod
+        : candidateNextPeriod
+      if (targetPeriodPredictionRef.current && targetPeriodPredictionRef.current.period > currentTargetPeriod) {
+        currentTargetPeriod = targetPeriodPredictionRef.current.period
+      }
       const previousPeriod = latestSettledIssue || PeriodHelper.getPreviousPeriod()
 
       const sortedHistory = Array.from(historyMap.values()).sort((a, b) => {
@@ -326,8 +297,9 @@ export function useTerminal() {
 
       const engine = new PredictionEngine()
 
-      // Canonicalize actual results & backfill missing historical signals deterministically
-      for (let i = 0; i < resolvedHistory.length; i++) {
+      // Canonicalize actual results & chronologically backfill recent missing historical signals
+      const backfillLimit = Math.min(30, resolvedHistory.length)
+      for (let i = resolvedHistory.length - 1; i >= 0; i--) {
         const entry = resolvedHistory[i]
         const num = entry.actual_number !== null && entry.actual_number !== undefined && !isNaN(Number(entry.actual_number))
           ? Number(entry.actual_number)
@@ -336,13 +308,15 @@ export function useTerminal() {
         entry.actual_result = actualStr
         entry.actual_number = num
 
-        if (!entry.predicted_type) {
-          const priorSlice = resolvedHistory.slice(i + 1, i + 31)
+        if (!entry.predicted_type && i < backfillLimit) {
+          const priorSlice = resolvedHistory.slice(i + 1, i + 121)
           if (priorSlice.length >= 5) {
             const histPred = engine.predict(priorSlice)
             entry.predicted_type = histPred.prediction
             entry.prediction_confidence = histPred.confidence
             entry.lucky_digits = histPred.luckyDigits
+            entry.tier = histPred.tier
+            entry.stake_units = histPred.recommendedStake
           } else {
             const fallback: 'BIG' | 'SMALL' = num !== null ? (num >= 5 ? 'BIG' : 'SMALL') : 'BIG'
             entry.predicted_type = fallback
@@ -418,11 +392,10 @@ export function useTerminal() {
             isAuthoritative: true
           }
         } else {
-          // Zero-Lag Autonomous Fallback: Instantaneous local engine inference!
+          // Optimistic local UI preview while awaiting authoritative central Cloudflare Worker + Supabase RPC signal
           const localEngineResult = engine.predict(resolvedHistory, { autoRecovery: true })
           prediction = localEngineResult
 
-          // Save in historyMap for stability with full fidelity
           historyMap.set(currentTargetPeriod, {
             issue_number: currentTargetPeriod,
             predicted_type: localEngineResult.prediction,
@@ -447,24 +420,6 @@ export function useTerminal() {
             prediction: localEngineResult,
             isAuthoritative: false
           }
-
-          // Asynchronously publish to Supabase so other devices share this exact prediction
-          supabaseClient.publishGlobalSignal({
-            issue_number: currentTargetPeriod,
-            predicted_type: localEngineResult.prediction,
-            confidence: localEngineResult.confidence,
-            status: localEngineResult.status,
-            lucky_digits: localEngineResult.luckyDigits,
-            stake_units: localEngineResult.recommendedStake || '1U',
-            strategy: localEngineResult.strategy,
-            reason: localEngineResult.statusReason || localEngineResult.reason,
-            big_prob: localEngineResult.bigProb,
-            small_prob: localEngineResult.smallProb,
-            regime: localEngineResult.regime,
-            pattern: localEngineResult.pattern,
-            is_sniper: localEngineResult.isSniper,
-            engine_version: 'gpt 6 astra'
-          }).catch(() => {})
         }
 
         // Fetch authoritative backend signal from Supabase / Cloudflare Worker (Single source of truth)

@@ -109,11 +109,29 @@ class PredictionDaemon:
         Pulls up to 5,000 historical records from Supabase global_signals.
         """
         try:
-            url = f"{CONFIG['SUPABASE_URL']}/rest/v1/global_signals?select=issue_number,actual_result,actual_number&order=issue_number.asc&limit=5000"
-            res = requests.get(url, headers=HEADERS, timeout=8)
-            if res.status_code == 200:
-                self.records_cache = res.json()
-                print(f"[DAEMON] Hydrated {len(self.records_cache)} records from Supabase.")
+            all_rows = []
+            offset = 0
+            page_size = 1000
+            while len(all_rows) < 5000:
+                url = (
+                    f"{CONFIG['SUPABASE_URL']}/rest/v1/global_signals"
+                    f"?issue_number=like.20*&actual_number=not.is.null"
+                    f"&select=issue_number,actual_result,actual_number"
+                    f"&order=issue_number.desc&limit={page_size}&offset={offset}"
+                )
+                res = requests.get(url, headers=HEADERS, timeout=8)
+                if res.status_code != 200:
+                    break
+                batch = res.json()
+                if not isinstance(batch, list) or not batch:
+                    break
+                all_rows.extend(batch)
+                if len(batch) < page_size:
+                    break
+                offset += page_size
+            all_rows.reverse()
+            self.records_cache = all_rows
+            print(f"[DAEMON] Hydrated {len(self.records_cache)} records from Supabase.")
         except Exception as e:
             print(f"[DAEMON WARNING] Hydration failed: {e}")
 

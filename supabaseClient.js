@@ -256,65 +256,87 @@ class SupabaseService {
                     return { success: false, error: "KEY_DELETED" };
                 }
             }
-        } catch (e) {
-            // Local fallback execution
-        }
+        } catch (e) {}
 
-        // Check if already deducted locally for this period
         const ledgerKey = `hiroto_deducted_${periodNumber}`;
         if (safeStorage.getItem(ledgerKey)) {
             return { success: true, remainingTokens: currentTokens, deducted: 0 };
         }
 
-        // Deduct 1 token locally
-        const newBalance = Math.max(0, currentTokens - 1);
-        safeStorage.setItem(ledgerKey, "1");
-        this._setTokenBalance(newBalance);
-
         return {
-            success: true,
-            remainingTokens: newBalance,
-            deducted: 1
+            success: false,
+            error: "RPC_UNAVAILABLE",
+            remainingTokens: currentTokens,
+            deducted: 0
         };
     }
 
     /**
-     * Real-time Device Lock & Token Verification
+     * Real-time Device Lock & Token Verification (SECURITY DEFINER RPC with fallback)
      */
     async verifyDeviceSession() {
         const session = this.getSession();
         if (!session || !session.key) return { valid: false };
 
         try {
-            const res = await fetch(`${SUPABASE_CONFIG.API_URL}/rest/v1/user_profiles?license_key=eq.${encodeURIComponent(session.key)}&select=active_device_id,tokens_balance,status`, {
-                method: "GET",
+            const rpcRes = await fetch(`${SUPABASE_CONFIG.API_URL}/rest/v1/rpc/verify_single_device`, {
+                method: "POST",
                 headers: {
+                    "Content-Type": "application/json",
                     "apikey": SUPABASE_CONFIG.ANON_KEY,
                     "Authorization": `Bearer ${SUPABASE_CONFIG.ANON_KEY}`
-                }
+                },
+                body: JSON.stringify({
+                    p_license_key: session.key,
+                    p_device_id: this.deviceId
+                })
             });
 
-            if (res.ok) {
-                const rows = await res.json();
-                if (!Array.isArray(rows) || rows.length === 0) {
-                    this.logout();
-                    return { valid: false, reason: "DELETED" };
+            if (rpcRes.ok) {
+                const data = await rpcRes.json();
+                if (data && data.valid) {
+                    if (typeof data.tokens_balance === "number") this._setTokenBalance(data.tokens_balance);
+                    return { valid: true };
                 }
-                const row = rows[0];
-                // 1. Strict Device Lock Check: Another device cannot use this key
-                if (row.active_device_id && row.active_device_id !== this.deviceId) {
+                if (data && data.reason === "DEVICE_MISMATCH") {
                     this.logoutDueToDeviceConflict();
                     return { valid: false, reason: "DEVICE_MISMATCH" };
                 }
-                // 2. Token Check: Depleted or deleted
-                if (row.status === "ended" || row.status === "revoked" || row.status === "deleted" || row.tokens_balance <= 0) {
+                if (data && (data.reason === "KEY_NOT_FOUND" || data.reason === "INACTIVE")) {
                     this.logout();
-                    return { valid: false, reason: "ENDED" };
+                    return { valid: false, reason: data.reason };
                 }
-                if (typeof row.tokens_balance === "number") {
-                    this._setTokenBalance(row.tokens_balance);
+            }
+
+            if (rpcRes.status === 404) {
+                const res = await fetch(`${SUPABASE_CONFIG.API_URL}/rest/v1/user_profiles?license_key=eq.${encodeURIComponent(session.key)}&select=active_device_id,tokens_balance,status`, {
+                    method: "GET",
+                    headers: {
+                        "apikey": SUPABASE_CONFIG.ANON_KEY,
+                        "Authorization": `Bearer ${SUPABASE_CONFIG.ANON_KEY}`
+                    }
+                });
+
+                if (res.ok) {
+                    const rows = await res.json();
+                    if (!Array.isArray(rows) || rows.length === 0) {
+                        this.logout();
+                        return { valid: false, reason: "DELETED" };
+                    }
+                    const row = rows[0];
+                    if (row.active_device_id && row.active_device_id !== this.deviceId) {
+                        this.logoutDueToDeviceConflict();
+                        return { valid: false, reason: "DEVICE_MISMATCH" };
+                    }
+                    if (row.status === "ended" || row.status === "revoked" || row.status === "deleted" || row.tokens_balance <= 0) {
+                        this.logout();
+                        return { valid: false, reason: "ENDED" };
+                    }
+                    if (typeof row.tokens_balance === "number") {
+                        this._setTokenBalance(row.tokens_balance);
+                    }
+                    return { valid: true };
                 }
-                return { valid: true };
             }
         } catch (e) {
             console.error("Device verification error:", e);
@@ -346,90 +368,168 @@ class SupabaseService {
     }
 
     /**
-     * Fetch recent global signals strictly filtered to lottery periods (like.20*)
+     * Fetch recent global signals strictly filtered to lottery periods (paginated beyond 1k cap + RPC fallback)
      */
-    async getRecentGlobalSignals(limit = 5000) {
+    async getRecentGlobalSignals(limit = 3000) {
+        const headers = {
+            "apikey": SUPABASE_CONFIG.ANON_KEY,
+            "Authorization": `Bearer ${SUPABASE_CONFIG.ANON_KEY}`
+        };
+        const target = Math.max(1, Math.min(5000, limit));
+        const pageSize = 1000;
+        const collected = [];
+
         try {
-            const res = await fetch(`${SUPABASE_CONFIG.API_URL}/rest/v1/global_signals?issue_number=like.20*&order=issue_number.desc&limit=${limit}`, {
-                headers: {
-                    "apikey": SUPABASE_CONFIG.ANON_KEY,
-                    "Authorization": `Bearer ${SUPABASE_CONFIG.ANON_KEY}`
+            let blocked = false;
+            for (let offset = 0; offset < target; offset += pageSize) {
+                const batchLimit = Math.min(pageSize, target - offset);
+                const res = await fetch(
+                    `${SUPABASE_CONFIG.API_URL}/rest/v1/global_signals?issue_number=like.20*&order=issue_number.desc&limit=${batchLimit}&offset=${offset}`,
+                    { headers }
+                );
+                if (res.status === 401 || res.status === 403) {
+                    blocked = true;
+                    break;
                 }
-            });
-            if (res.ok) {
+                if (!res.ok) break;
                 const rows = await res.json();
+                if (!Array.isArray(rows) || rows.length === 0) break;
+                for (const r of rows) {
+                    if (r.issue_number && String(r.issue_number).startsWith("20")) collected.push(r);
+                }
+                if (rows.length < batchLimit) break;
+            }
+            if (collected.length > 0 && !blocked) return collected;
+
+            // Settled history RPC fallback when direct REST select on global_signals is locked by RLS
+            const rpcRes = await fetch(`${SUPABASE_CONFIG.API_URL}/rest/v1/rpc/get_recent_settled_signals`, {
+                method: "POST",
+                headers: { ...headers, "Content-Type": "application/json" },
+                body: JSON.stringify({ p_limit: Math.min(1000, target) })
+            });
+            if (rpcRes.ok) {
+                const rows = await rpcRes.json();
                 if (Array.isArray(rows)) {
                     return rows.filter(r => r.issue_number && String(r.issue_number).startsWith("20"));
                 }
             }
         } catch (e) {}
-        return [];
+        return collected;
+    }
+
+    async _triggerWorkerSignal(periodNumber) {
+        try {
+            const workerController = new AbortController();
+            const workerTimeout = setTimeout(() => workerController.abort(), 6000);
+            const workerRes = await fetch(`https://hiroto-engine-worker.diveshsah2.workers.dev/signal?period=${encodeURIComponent(periodNumber)}`, {
+                signal: workerController.signal,
+                cache: "no-store"
+            });
+            clearTimeout(workerTimeout);
+            if (workerRes.ok) {
+                const workerJson = await workerRes.json();
+                if (workerJson && workerJson.data && workerJson.data.success !== false && workerJson.data.prediction && workerJson.data.period === periodNumber) {
+                    const d = workerJson.data;
+                    return {
+                        issue_number: d.period || periodNumber,
+                        predicted_type: d.prediction,
+                        confidence: d.confidence || 55,
+                        status: d.status || "CLEARED",
+                        lucky_digits: d.luckyDigits || d.lucky_digits || [7, 8],
+                        stake_units: d.recommendedStake || d.stake_units || (d.tier === "PASS" ? "0U" : (d.isSniper || d.tier === "SNIPER" ? "2U" : "1U")),
+                        strategy: d.strategy || (d.tier === "PASS" ? "0U [PASS] Filter Gate" : (d.isSniper || d.tier === "SNIPER" ? "Ultra-Sniper Holographic Stacker" : "ASTRA PRO v6.0 Holographic Stacker")),
+                        reason: d.reason || "Edge Ensemble Convergence",
+                        big_prob: d.bigProb !== undefined ? d.bigProb : 50,
+                        small_prob: d.smallProb !== undefined ? d.smallProb : 50,
+                        regime: d.regime || "mixed",
+                        pattern: d.pattern || "Standard",
+                        is_sniper: !!(d.isSniper || d.is_sniper || d.tier === "SNIPER"),
+                        tier: (d.tier === "PASS" || d.recommendedStake === "0U" || d.stake_units === "0U") ? "PASS" : ((d.isSniper || d.is_sniper || d.tier === "SNIPER") ? "SNIPER" : (d.tier || "STANDARD")),
+                        engine_version: d.engine_version || "gpt 6 astra",
+                        created_at: new Date().toISOString()
+                    };
+                }
+            }
+        } catch (e) {}
+        return null;
     }
 
     /**
-     * Zero-Leak Secure RPC: Get Authorized Prediction
-     * 1. Consumes token via atomic RPC and verifies device validity
-     * 2. Fetches authoritative central signal from Supabase global_signals
-     * 3. If edge cron was delayed, triggers Cloudflare Worker /signal directly to ensure 100% deterministic parity across all devices
+     * Zero-Leak Secure RPC: Get Authorized Prediction (skips token deduction for SYNCING / 0U PASS)
      */
     async getAuthorizedPrediction(periodNumber) {
         const session = this.getSession();
         if (!session || !session.key) return { success: false, error: "AUTH_REQUIRED" };
 
-        // 1. Consume token atomically
-        const tokenResult = await this.consumeToken(periodNumber, "PRED");
-        if (!tokenResult.success) {
-            if (tokenResult.error === "DEVICE_MISMATCH") {
-                return { success: false, error: "DEVICE_MISMATCH" };
-            }
-            if (tokenResult.error === "INSUFFICIENT_TOKENS") {
-                return { success: false, error: "INSUFFICIENT_TOKENS", tokensBalance: 0 };
-            }
-        }
+        try {
+            const callRpc = async () => fetch(`${SUPABASE_CONFIG.API_URL}/rest/v1/rpc/get_authorized_prediction`, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "apikey": SUPABASE_CONFIG.ANON_KEY,
+                    "Authorization": `Bearer ${SUPABASE_CONFIG.ANON_KEY}`
+                },
+                body: JSON.stringify({
+                    p_license_key: session.key,
+                    p_device_id: this.deviceId,
+                    p_period: String(periodNumber)
+                })
+            });
 
-        // 2. Fetch Central Signal from Supabase
-        let cloudSignal = await this.getGlobalSignal(periodNumber);
+            let rpcRes = await callRpc();
+            if (rpcRes.ok) {
+                let data = await rpcRes.json();
+                if (typeof data?.tokens_balance === "number") this._setTokenBalance(data.tokens_balance);
 
-        // 3. If signal not yet in Supabase, query 24/7 Cloudflare Edge Worker directly
-        if (!cloudSignal || !cloudSignal.predicted_type) {
-            try {
-                const workerController = new AbortController();
-                const workerTimeout = setTimeout(() => workerController.abort(), 6000);
-                const workerRes = await fetch(`https://hiroto-engine-worker.diveshsah2.workers.dev/signal?period=${encodeURIComponent(periodNumber)}`, {
-                    signal: workerController.signal,
-                    cache: "no-store"
-                });
-                clearTimeout(workerTimeout);
-                if (workerRes.ok) {
-                    const workerJson = await workerRes.json();
-                    if (workerJson && workerJson.data && workerJson.data.prediction) {
-                        const d = workerJson.data;
-                        cloudSignal = {
-                            issue_number: d.period || periodNumber,
-                            predicted_type: d.prediction,
-                            confidence: d.confidence || 55,
-                            status: d.status || "CLEARED",
-                            lucky_digits: d.luckyDigits || d.lucky_digits || [7, 8],
-                            stake_units: d.recommendedStake || d.stake_units || (d.tier === "PASS" ? "0U" : (d.isSniper || d.tier === "SNIPER" ? "2U" : "1U")),
-                            strategy: d.strategy || (d.tier === "PASS" ? "0U [PASS] Filter Gate" : (d.isSniper || d.tier === "SNIPER" ? "Ultra-Sniper Holographic Stacker" : "ASTRA PRO v6.0 Holographic Stacker")),
-                            reason: d.reason || "Edge Ensemble Convergence",
-                            big_prob: d.bigProb || 50,
-                            small_prob: d.smallProb || 50,
-                            regime: d.regime || "trending",
-                            pattern: d.pattern || "Standard",
-                            is_sniper: !!(d.isSniper || d.is_sniper || d.tier === "SNIPER"),
-                            tier: (d.tier === "PASS" || d.recommendedStake === "0U" || d.stake_units === "0U") ? "PASS" : ((d.isSniper || d.is_sniper || d.tier === "SNIPER") ? "SNIPER" : (d.tier || "STANDARD")),
-                            engine_version: d.engine_version || "gpt 6 astra",
-                            created_at: new Date().toISOString()
-                        };
+                if (!data?.success) {
+                    if (data?.error === "DEVICE_MISMATCH") {
+                        this.logoutDueToDeviceConflict();
+                        return { success: false, error: "DEVICE_MISMATCH" };
+                    }
+                    if (data?.error === "INSUFFICIENT_TOKENS") {
+                        this._setTokenBalance(0);
+                        return { success: false, error: "INSUFFICIENT_TOKENS", tokensBalance: 0 };
                     }
                 }
-            } catch (e) {}
+
+                let workerFallback = null;
+                if (data?.success && (!data.signal || data.status === "SYNCING")) {
+                    workerFallback = await this._triggerWorkerSignal(periodNumber);
+                    const retryRes = await callRpc();
+                    if (retryRes.ok) {
+                        data = await retryRes.json();
+                        if (typeof data?.tokens_balance === "number") this._setTokenBalance(data.tokens_balance);
+                    }
+                }
+
+                const sig = data?.signal || workerFallback;
+                if (sig && sig.predicted_type) {
+                    return {
+                        success: true,
+                        signal: sig,
+                        tokensBalance: typeof data?.tokens_balance === "number" ? data.tokens_balance : this.getTokenBalance()
+                    };
+                }
+            }
+        } catch (e) {}
+
+        // Fallback if RPC not yet pushed: inspect signal BEFORE deducting tokens
+        let cloudSignal = await this.getGlobalSignal(periodNumber);
+        if (!cloudSignal || !cloudSignal.predicted_type) {
+            cloudSignal = await this._triggerWorkerSignal(periodNumber) || await this.getGlobalSignal(periodNumber);
         }
 
-        // Re-check Supabase if worker just populated it
-        if (!cloudSignal) {
-            cloudSignal = await this.getGlobalSignal(periodNumber);
+        if (!cloudSignal || !cloudSignal.predicted_type) {
+            return { success: false, tokensBalance: this.getTokenBalance() };
+        }
+
+        const stake = cloudSignal.stake_units || (cloudSignal.tier === "PASS" ? "0U" : (cloudSignal.is_sniper ? "2U" : "1U"));
+        if (stake !== "0U") {
+            const tokenResult = await this.consumeToken(periodNumber, cloudSignal.predicted_type);
+            if (!tokenResult.success) {
+                if (tokenResult.error === "DEVICE_MISMATCH") return { success: false, error: "DEVICE_MISMATCH" };
+                if (tokenResult.error === "INSUFFICIENT_TOKENS") return { success: false, error: "INSUFFICIENT_TOKENS", tokensBalance: 0 };
+            }
         }
 
         return {

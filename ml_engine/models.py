@@ -312,7 +312,7 @@ class OnlinePlattCalibrator:
     def __init__(
         self,
         initial_a: float = 2.40,
-        initial_b: float = -0.05,
+        initial_b: float = 0.0,
         learning_rate: float = 0.035,
         l2_reg: float = 0.015,
         momentum: float = 0.85

@@ -3,5 +3,11 @@ main = "worker.js"
 compatibility_date = "2024-01-01"
 account_id = "9f1d5146599a2fd1b60c9ea1f8dc70fa"
 
+[placement]
+mode = "smart"
+
+[vars]
+RELAY_DRAW_URL = "https://ai-zeta-one-46.vercel.app/api/draw"
+
 [triggers]
 crons = ["* * * * *"]

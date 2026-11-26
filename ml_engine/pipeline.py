@@ -201,13 +201,21 @@ class QuantitativePipeline:
             context={"regime": regime, "alt_rate": alt_rate}
         )
         
-        # Online SGD calibration step using recent valid history
+        # Fresh causal online SGD calibration step over recent historical samples (lagged features -> actual outcome)
+        self.calibrator = OnlinePlattCalibrator(initial_b=0.0)
+        self.drift_detector = ADWINDriftDetector(delta=0.005)
         recent_drift_state = {"drift_detected": False}
-        for r in valid[-20:]:
-            a_num = float(r.get("actual_number", 4.5))
+        cal_start = max(12, len(valid) - 20)
+        for idx_pos in range(cal_start, len(valid)):
+            step_feats = extract_features_for_index(valid, idx_pos, lookback=12)
+            step_reg = self.regressor.predict(step_feats)
+            step_cat = self.catboost.predict_distribution(step_feats)
+            step_raw_big = (0.5 * step_reg["big_prob"] + 0.5 * step_cat["big_prob"]) / 100.0
+            a_num = float(valid[idx_pos].get("actual_number", 4.5))
             a_bin = 1 if a_num >= 5.0 else 0
-            self.calibrator.update_step(ens["big_prob"] / 100.0, a_bin)
-            recent_drift_state = self.drift_detector.add_element(0.0 if ((ens["pred_type"] == "BIG" and a_bin == 1) or (ens["pred_type"] == "SMALL" and a_bin == 0)) else 1.0)
+            self.calibrator.update_step(step_raw_big, a_bin)
+            step_pred = 1 if step_raw_big >= 0.5 else 0
+            recent_drift_state = self.drift_detector.add_element(0.0 if step_pred == a_bin else 1.0)
 
         # Calibrate output probabilities
         raw_big = ens["big_prob"] / 100.0

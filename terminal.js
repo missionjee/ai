@@ -15,10 +15,7 @@ import { supabaseClient, SUPABASE_CONFIG } from "./supabaseClient.js";
 // Configuration
 const CONFIG = {
     API_LATEST: "https://draw.ar-lottery01.com/WinGo/WinGo_1M/GetHistoryIssuePage.json",
-    PROXIES: [
-        url => `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
-        url => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}`
-    ],
+    PROXIES: ["/api/draw"],
     STORAGE_HISTORY_KEY: "hiroto_history_cache_v4",
     STORAGE_SOUND_KEY: "hiroto_sound_enabled",
     MAX_HISTORY: 100
@@ -256,47 +253,24 @@ function normalizeRemoteData(raw) {
 }
 
 async function fetchRemoteData() {
-    const timestamp = Date.now();
-    const targetUrl = CONFIG.API_LATEST.includes("?") 
-        ? `${CONFIG.API_LATEST}&ts=${timestamp}` 
-        : `${CONFIG.API_LATEST}?ts=${timestamp}`;
-
-    // 1. Direct fetch first with fast timeout (CORS supported, ~300ms latency)
-    try {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 2000);
-        const res = await fetch(targetUrl, { signal: controller.signal, cache: 'no-store' });
-        clearTimeout(timeout);
-        if (res.ok) {
-            const raw = await res.json();
-            const data = normalizeRemoteData(raw);
-            if (Array.isArray(data) && data.length > 0) {
-                state.isLiveFeed = true;
-                return data;
-            }
-        }
-    } catch (e) {}
-
-    // 2. Fallback: Race proxies concurrently if direct fetch failed
-    try {
-        const proxyPromises = CONFIG.PROXIES.map(async proxyFn => {
+    for (const url of [CONFIG.API_LATEST, ...CONFIG.PROXIES]) {
+        try {
             const controller = new AbortController();
-            const timeout = setTimeout(() => controller.abort(), 2500);
-            const res = await fetch(proxyFn(targetUrl), { signal: controller.signal, cache: 'no-store' });
+            const timeout = setTimeout(() => controller.abort(), 3000);
+            const res = await fetch(url, { signal: controller.signal, cache: 'no-store' });
             clearTimeout(timeout);
-            if (!res.ok) throw new Error('Proxy HTTP error');
-            const raw = await res.json();
-            const data = normalizeRemoteData(raw);
-            if (Array.isArray(data) && data.length > 0) return data;
-            throw new Error('Empty proxy data');
-        });
-        const data = await Promise.any(proxyPromises);
-        state.isLiveFeed = true;
-        return data;
-    } catch (e) {
-        state.isLiveFeed = false;
-        return null;
+            if (res.ok) {
+                const raw = await res.json();
+                const data = normalizeRemoteData(raw);
+                if (Array.isArray(data) && data.length > 0) {
+                    state.isLiveFeed = true;
+                    return data;
+                }
+            }
+        } catch (e) {}
     }
+    state.isLiveFeed = false;
+    return null;
 }
 
 // Core Synchronization Engine (Universal Draw History & Accurate Predictions)
@@ -387,11 +361,21 @@ async function syncCycle() {
             });
         }
 
-        // Anchor target period directly to the latest settled draw
-        const currentTargetPeriod = latestSettledIssue
+        // Anchor target period monotonically (never steps backwards)
+        const utcCurrentPeriod = PeriodHelper.getCurrentPeriod();
+        const candidateNextPeriod = latestSettledIssue
             ? PeriodHelper.getNextPeriod(latestSettledIssue)
-            : PeriodHelper.getCurrentPeriod();
+            : utcCurrentPeriod;
+        let currentTargetPeriod = (!candidateNextPeriod || candidateNextPeriod < utcCurrentPeriod)
+            ? utcCurrentPeriod
+            : candidateNextPeriod;
+        if (state.targetPeriod && state.targetPeriod > currentTargetPeriod) {
+            currentTargetPeriod = state.targetPeriod;
+        }
         const previousPeriod = latestSettledIssue || PeriodHelper.getPreviousPeriod();
+        if (state.targetPeriod !== currentTargetPeriod) {
+            state.authRequestedPeriod = null;
+        }
         state.targetPeriod = currentTargetPeriod;
 
         // Convert map to strictly sorted array (Descending by numerical period)
@@ -412,7 +396,8 @@ async function syncCycle() {
             return hasNum || hasRes;
         });
 
-        for (let i = 0; i < resolvedHistory.length; i++) {
+        const backfillLimit = Math.min(30, resolvedHistory.length);
+        for (let i = resolvedHistory.length - 1; i >= 0; i--) {
             const entry = resolvedHistory[i];
             const num = entry.actual_number !== null && entry.actual_number !== undefined && !isNaN(Number(entry.actual_number))
                 ? Number(entry.actual_number)
@@ -421,13 +406,14 @@ async function syncCycle() {
             entry.actual_result = actualStr;
             entry.actual_number = num;
 
-            if (!entry.predicted_type) {
-                const priorSlice = resolvedHistory.slice(i + 1, i + 31);
+            if (!entry.predicted_type && i < backfillLimit) {
+                const priorSlice = resolvedHistory.slice(i + 1, i + 121);
                 if (priorSlice.length >= 5) {
                     const histPred = engine.predict(priorSlice);
                     entry.predicted_type = histPred.prediction;
                     entry.prediction_confidence = histPred.confidence;
                     entry.lucky_digits = histPred.luckyDigits;
+                    entry.stake_units = histPred.recommendedStake;
                 } else {
                     const fallback = num !== null ? (num >= 5 ? "BIG" : "SMALL") : "BIG";
                     entry.predicted_type = fallback;
@@ -460,19 +446,19 @@ async function syncCycle() {
                     status: currentTargetEntry.status || 'CLEARED',
                     statusReason: currentTargetEntry.reason || 'Verified Quantum Signal (Supabase)',
                     luckyDigits: centralDigits,
-                    strategy: currentTargetEntry.strategy || 'Autonomous Meta-Learner (Central Cloud)',
+                    strategy: currentTargetEntry.strategy || 'ASTRA PRO v6.0 Holographic Stacker',
                     reason: currentTargetEntry.reason || 'Central Quantum Model Consensus',
                     bigProb: currentTargetEntry.predicted_type === 'BIG' ? (currentTargetEntry.prediction_confidence || 54) : (100 - (currentTargetEntry.prediction_confidence || 54)),
                     smallProb: currentTargetEntry.predicted_type === 'SMALL' ? (currentTargetEntry.prediction_confidence || 54) : (100 - (currentTargetEntry.prediction_confidence || 54)),
-                    regime: 'trending',
+                    regime: 'mixed',
                     pattern: 'Standard',
                     isSniper: !!currentTargetEntry.is_sniper,
-                    tier: 'STANDARD',
+                    tier: currentTargetEntry.stake_units === '0U' ? 'PASS' : (currentTargetEntry.is_sniper ? 'SNIPER' : 'STANDARD'),
                     recommendedStake: currentTargetEntry.stake_units || '1U'
                 };
             } else {
-                // Instantaneous local engine inference so UI never stalls or fails
-                const localEngineResult = engine.predict(resolvedHistory.slice(0, 30));
+                // Optimistic local UI preview while central Cloudflare Worker signal resolves
+                const localEngineResult = engine.predict(resolvedHistory, { autoRecovery: true });
                 state.prediction = localEngineResult;
 
                 historyMap.set(String(currentTargetPeriod), {
@@ -484,65 +470,56 @@ async function syncCycle() {
                     actual_number: null,
                     status: localEngineResult.status,
                     reason: localEngineResult.statusReason || localEngineResult.reason,
-                    strategy: localEngineResult.strategy
+                    strategy: localEngineResult.strategy,
+                    stake_units: localEngineResult.recommendedStake
                 });
-
-                if (supabaseClient.publishGlobalSignal) {
-                    supabaseClient.publishGlobalSignal({
-                        issue_number: String(currentTargetPeriod),
-                        predicted_type: localEngineResult.prediction,
-                        confidence: localEngineResult.confidence,
-                        status: localEngineResult.status,
-                        lucky_digits: localEngineResult.luckyDigits,
-                        stake_units: localEngineResult.recommendedStake || '1U',
-                        strategy: localEngineResult.strategy,
-                        reason: localEngineResult.statusReason || localEngineResult.reason,
-                        big_prob: localEngineResult.bigProb,
-                        small_prob: localEngineResult.smallProb,
-                        regime: localEngineResult.regime,
-                        pattern: localEngineResult.pattern,
-                        is_sniper: localEngineResult.isSniper,
-                        engine_version: 'v12.2'
-                    }).catch(() => {});
-                }
             }
 
-            // Async authoritative backend signal check
-            supabaseClient.getAuthorizedPrediction(currentTargetPeriod).then(authResult => {
-                if (authResult && authResult.success && authResult.signal && authResult.signal.issue_number === currentTargetPeriod) {
-                    const s = authResult.signal;
-                    const rawPred = String(s.predicted_type || '').toUpperCase();
-                    const cloudPred = (rawPred === 'BIG' || rawPred === 'SMALL') ? rawPred : 'BIG';
-                    const cloudConf = s.confidence || s.prediction_confidence || 54;
-                    const cloudDigits = ensureLuckyDigits(s.lucky_digits || s.luckyDigits, cloudPred);
+            // Async authoritative backend signal check (requested once per period)
+            if (state.authRequestedPeriod !== currentTargetPeriod) {
+                state.authRequestedPeriod = currentTargetPeriod;
+                supabaseClient.getAuthorizedPrediction(currentTargetPeriod).then(authResult => {
+                    if (authResult) {
+                        if (typeof authResult.tokensBalance === 'number') {
+                            state.tokensBalance = authResult.tokensBalance;
+                        }
+                        if (authResult.success && authResult.signal && authResult.signal.issue_number === currentTargetPeriod) {
+                            const s = authResult.signal;
+                            const rawPred = String(s.predicted_type || '').toUpperCase();
+                            const cloudPred = (rawPred === 'BIG' || rawPred === 'SMALL') ? rawPred : 'BIG';
+                            const cloudConf = s.confidence || s.prediction_confidence || 54;
+                            const cloudDigits = ensureLuckyDigits(s.lucky_digits || s.luckyDigits, cloudPred);
 
-                    const entry = historyMap.get(String(currentTargetPeriod));
-                    if (entry) {
-                        entry.predicted_type = cloudPred;
-                        entry.prediction_confidence = cloudConf;
-                        entry.lucky_digits = cloudDigits;
-                        entry.status = s.status || 'CLEARED';
+                            const entry = historyMap.get(String(currentTargetPeriod));
+                            if (entry) {
+                                entry.predicted_type = cloudPred;
+                                entry.prediction_confidence = cloudConf;
+                                entry.lucky_digits = cloudDigits;
+                                entry.status = s.status || 'CLEARED';
+                                entry.stake_units = s.stake_units || '1U';
+                            }
+
+                            state.prediction = {
+                                prediction: cloudPred,
+                                confidence: cloudConf,
+                                status: s.status || s.prediction_status || 'CLEARED',
+                                statusReason: s.reason || '',
+                                luckyDigits: cloudDigits,
+                                strategy: s.strategy || s.strategy_used || 'ASTRA PRO v6.0 (Cloud)',
+                                reason: s.reason || 'Edge Ensemble Convergence',
+                                bigProb: s.big_prob !== undefined ? s.big_prob : (cloudPred === 'BIG' ? cloudConf : 100 - cloudConf),
+                                smallProb: s.small_prob !== undefined ? s.small_prob : (cloudPred === 'SMALL' ? cloudConf : 100 - cloudConf),
+                                regime: s.regime || 'mixed',
+                                pattern: s.pattern || 'Standard',
+                                isSniper: s.is_sniper !== undefined ? s.is_sniper : false,
+                                tier: s.tier || (s.stake_units === '0U' ? 'PASS' : (s.is_sniper ? 'SNIPER' : 'STANDARD')),
+                                recommendedStake: s.stake_units || '1U'
+                            };
+                            renderUI();
+                        }
                     }
-
-                    state.prediction = {
-                        prediction: cloudPred,
-                        confidence: cloudConf,
-                        status: s.status || s.prediction_status || 'CLEARED',
-                        statusReason: s.reason || '',
-                        luckyDigits: cloudDigits,
-                        strategy: s.strategy || s.strategy_used || 'Autonomous Meta-Learner (Cloud)',
-                        reason: s.reason || 'Edge Ensemble Convergence',
-                        bigProb: s.big_prob !== undefined ? s.big_prob : (cloudPred === 'BIG' ? cloudConf : 100 - cloudConf),
-                        smallProb: s.small_prob !== undefined ? s.small_prob : (cloudPred === 'SMALL' ? cloudConf : 100 - cloudConf),
-                        regime: s.regime || 'trending',
-                        pattern: s.pattern || 'Standard',
-                        isSniper: s.is_sniper !== undefined ? s.is_sniper : false,
-                        tier: s.tier || 'STANDARD',
-                        recommendedStake: s.stake_units || '1U'
-                    };
-                    renderUI();
-                }
-            }).catch(() => {});
+                }).catch(() => {});
+            }
         } else {
             state.prediction = null;
         }
@@ -556,13 +533,14 @@ async function syncCycle() {
     }
 }
 
-// Calculate Current Streak
+// Calculate Current Streak (skips 0U PASS rounds)
 function calculateStreak(history) {
     let streak = 0;
     const resolved = history.filter(h => {
         const hasNum = h.actual_number !== null && h.actual_number !== undefined;
         const hasRes = h.actual_result !== null && h.actual_result !== undefined && String(h.actual_result).toLowerCase() !== 'waiting' && String(h.actual_result).toLowerCase() !== 'pending';
-        return (hasNum || hasRes) && h.predicted_type;
+        const isPass = h.tier === 'PASS' || h.stake_units === '0U';
+        return (hasNum || hasRes) && h.predicted_type && !isPass;
     });
 
     for (const h of resolved) {
