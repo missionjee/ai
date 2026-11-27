@@ -35,7 +35,7 @@ export const MetricsRow = memo(function MetricsRow({ tokensBalance, streak, pred
         title="Click to Redeem License Key"
       >
         <span className="metric-label group-hover:text-[var(--gold-primary)] transition-colors">
-          <span>Tokens Left</span>
+          <span>Tokens</span>
           <ArrowUpRight className="w-3 h-3 opacity-75 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" strokeWidth={2.4} />
         </span>
         <span className="font-display text-[20px] sm:text-[22px] font-black leading-none flex items-center justify-center gap-1 metric-value">
