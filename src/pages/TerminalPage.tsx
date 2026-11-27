@@ -44,62 +44,64 @@ export function TerminalPage() {
 
   return (
     <div className={cn('min-h-screen relative terminal-viewport', glowClass)}>
-      <div className="max-w-[740px] mx-auto px-3.5 py-4 pb-12 flex flex-col gap-3.5 relative z-10">
-        {/* Header */}
-        <Header
-          isLiveFeed={isLiveFeed}
-          isResolving={isResolving}
-          soundEnabled={soundEnabled}
-          deferredPwaPrompt={deferredPwaPrompt}
-          onToggleSound={toggleSound}
-          onSync={manualSync}
-          onLogout={logout}
-          onInstallPwa={installPwa}
-        />
+      <div className="max-w-[764px] mx-auto px-2.5 sm:px-4 pt-2.5 sm:pt-6 pb-8 sm:pb-12 relative z-10">
+        <div className="mother-container">
+          {/* Header */}
+          <Header
+            isLiveFeed={isLiveFeed}
+            isResolving={isResolving}
+            soundEnabled={soundEnabled}
+            deferredPwaPrompt={deferredPwaPrompt}
+            onToggleSound={toggleSound}
+            onSync={manualSync}
+            onLogout={logout}
+            onInstallPwa={installPwa}
+          />
 
-        {/* Metrics Row (Opens Token Packages & Key Redemption Dialog on Click) */}
-        <MetricsRow
-          tokensBalance={tokensBalance}
-          streak={stats.streak}
-          prediction={prediction}
-          onClickTokens={openTokenModal}
-        />
+          {/* Metrics Row (Opens Token Packages & Key Redemption Dialog on Click) */}
+          <MetricsRow
+            tokensBalance={tokensBalance}
+            streak={stats.streak}
+            prediction={prediction}
+            onClickTokens={openTokenModal}
+          />
 
-        {/* Prediction Hero */}
-        <PredictionHero
-          prediction={prediction}
-          tokensBalance={tokensBalance}
-          periodLabel={periodLabel}
-          onCopy={copySignal}
-          onUnlockTokens={openTokenModal}
-        />
+          {/* Prediction Hero */}
+          <PredictionHero
+            prediction={prediction}
+            tokensBalance={tokensBalance}
+            periodLabel={periodLabel}
+            onCopy={copySignal}
+            onUnlockTokens={openTokenModal}
+          />
 
-        {/* Draw History */}
-        <HistoryTable
-          history={history}
-          activeFilter={activeFilter}
-          onFilterChange={setFilter}
-        />
+          {/* Draw History */}
+          <HistoryTable
+            history={history}
+            activeFilter={activeFilter}
+            onFilterChange={setFilter}
+          />
 
-        {/* Footer */}
-        <footer className="system-footer">
-          {deferredPwaPrompt && (
-            <button
-              onClick={installPwa}
-              className="btn-pwa-install"
-            >
-              <Smartphone className="w-4 h-4 shrink-0" strokeWidth={2.2} />
-              <span>Install Hiroto AI App (PWA)</span>
-            </button>
-          )}
-          <div className="footer-info">
-            <span>HIROTO AI</span>
-            <span className="dot">•</span>
-            <span>Single Device Locked</span>
-            <span className="dot">•</span>
-            <span>ENGINE v1</span>
-          </div>
-        </footer>
+          {/* Footer */}
+          <footer className="system-footer">
+            {deferredPwaPrompt && (
+              <button
+                onClick={installPwa}
+                className="btn-pwa-install"
+              >
+                <Smartphone className="w-4 h-4 shrink-0" strokeWidth={2.2} />
+                <span>Install Hiroto AI App (PWA)</span>
+              </button>
+            )}
+            <div className="footer-info">
+              <span>HIROTO AI</span>
+              <span className="dot">•</span>
+              <span>Single Device Locked</span>
+              <span className="dot">•</span>
+              <span>ENGINE v1</span>
+            </div>
+          </footer>
+        </div>
       </div>
 
       {/* Inbuilt AI Token Packages & Key Redemption Dialog */}

@@ -58,9 +58,10 @@ export const Header = memo(function Header({
         <div className="brand-logo-wrap">
           <img src="/logo.jpg" alt="HIROTO AI" className="w-full h-full object-cover" />
         </div>
-        <div className="flex flex-col gap-1">
-          <h1 className="font-display font-black text-[20px] sm:text-[22px] tracking-[1.2px] leading-none brand-title">
-            HIROTO
+        <div className="flex flex-col gap-1.5">
+          <h1 className="brand-wordmark text-[20px] sm:text-[22px]">
+            <span className="brand-wordmark-main">HIROTO</span>
+            <span className="brand-wordmark-ai">AI</span>
           </h1>
           <div className="flex items-center">
             <span className="font-mono text-[9px] font-semibold px-1.5 py-0.5 rounded tracking-wider version-badge">

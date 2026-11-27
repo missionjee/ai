@@ -107,8 +107,9 @@ export function LoginPage() {
             <div className="login-logo-frame">
               <img src="/logo.jpg" alt="HIROTO AI" className="w-full h-full object-cover" />
             </div>
-            <h1 className="font-display font-black text-[22px] tracking-[1.2px] text-[var(--text-main)] mb-1">
-              HIROTO AI
+            <h1 className="brand-wordmark text-[22px] justify-center mb-1.5">
+              <span className="brand-wordmark-main">HIROTO</span>
+              <span className="brand-wordmark-ai">AI</span>
             </h1>
             <p className="text-[11px] text-[var(--gold-primary)] font-extrabold tracking-[0.8px]">
               SIGNAL GATEWAY v1

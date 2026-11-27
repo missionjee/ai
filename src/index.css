@@ -14,14 +14,20 @@
     color-scheme: dark;
 
     /* 1. Surfaces & Solid Glass Layers */
-    --bg-base: #060911;
+    --bg-base: #05080f;
     --bg-chassis: #0a0f1b;
-    --bg-card: rgba(14, 19, 31, 0.78);
-    --glass-surface: linear-gradient(165deg, rgba(22, 29, 46, 0.80) 0%, rgba(11, 15, 25, 0.86) 100%);
-    --glass-surface-hover: linear-gradient(165deg, rgba(27, 36, 56, 0.86) 0%, rgba(14, 20, 33, 0.90) 100%);
-    --glass-header: linear-gradient(180deg, rgba(20, 27, 43, 0.84) 0%, rgba(12, 16, 27, 0.82) 100%);
-    --glass-blur: blur(22px) saturate(165%);
-    --glass-blur-heavy: blur(28px) saturate(180%);
+    --mother-glass-bg: linear-gradient(175deg, rgba(14, 20, 34, 0.50) 0%, rgba(7, 10, 18, 0.62) 100%);
+    --mother-border: rgba(255, 255, 255, 0.11);
+    --mother-shadow:
+      0 28px 64px -14px rgba(0, 0, 0, 0.84),
+      0 6px 20px rgba(0, 0, 0, 0.45),
+      inset 0 1px 0 rgba(255, 255, 255, 0.18);
+    --bg-card: rgba(15, 21, 35, 0.78);
+    --glass-surface: linear-gradient(165deg, rgba(22, 30, 48, 0.80) 0%, rgba(11, 16, 28, 0.86) 100%);
+    --glass-surface-hover: linear-gradient(165deg, rgba(28, 38, 60, 0.86) 0%, rgba(14, 20, 34, 0.90) 100%);
+    --glass-header: linear-gradient(180deg, rgba(20, 28, 46, 0.84) 0%, rgba(12, 17, 29, 0.82) 100%);
+    --glass-blur: blur(20px) saturate(165%);
+    --glass-blur-heavy: blur(26px) saturate(180%);
 
     --bg-sunken: rgba(5, 8, 15, 0.64);
     --bg-sunken-inner: #03050a;
@@ -153,10 +159,16 @@
     /* 1. Surfaces & Frosted Glass Layers */
     --bg-base: #eaf0f8;
     --bg-chassis: #f4f7fc;
-    --bg-card: rgba(255, 255, 255, 0.82);
-    --glass-surface: linear-gradient(165deg, rgba(255, 255, 255, 0.88) 0%, rgba(244, 248, 253, 0.78) 100%);
-    --glass-surface-hover: linear-gradient(165deg, rgba(255, 255, 255, 0.95) 0%, rgba(248, 250, 255, 0.88) 100%);
-    --glass-header: linear-gradient(180deg, rgba(255, 255, 255, 0.90) 0%, rgba(247, 250, 255, 0.82) 100%);
+    --mother-glass-bg: linear-gradient(175deg, rgba(255, 255, 255, 0.56) 0%, rgba(238, 244, 252, 0.48) 100%);
+    --mother-border: rgba(15, 23, 42, 0.09);
+    --mother-shadow:
+      0 26px 56px -14px rgba(15, 23, 42, 0.14),
+      0 6px 18px rgba(15, 23, 42, 0.06),
+      inset 0 1px 0 rgba(255, 255, 255, 0.94);
+    --bg-card: rgba(255, 255, 255, 0.84);
+    --glass-surface: linear-gradient(165deg, rgba(255, 255, 255, 0.90) 0%, rgba(246, 249, 254, 0.82) 100%);
+    --glass-surface-hover: linear-gradient(165deg, rgba(255, 255, 255, 0.96) 0%, rgba(249, 251, 255, 0.90) 100%);
+    --glass-header: linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(248, 250, 255, 0.84) 100%);
 
     --bg-sunken: rgba(229, 236, 246, 0.72);
     --bg-sunken-inner: #dfe6f2;
@@ -276,10 +288,14 @@
     -webkit-tap-highlight-color: transparent;
   }
 
+  html {
+    background-color: var(--bg-base);
+    transition: background-color 0.25s ease;
+  }
+
   html, body {
     min-height: 100vh;
     min-height: 100dvh;
-    background-color: var(--bg-base);
     color: var(--text-main);
     font-family: var(--font-ui);
     font-size: 14px;
@@ -287,55 +303,68 @@
     overflow-x: hidden;
     position: relative;
     letter-spacing: -0.01em;
-    transition: background-color 0.25s ease, color 0.25s ease;
+    transition: color 0.25s ease;
   }
 
-  /* Atmospheric Depth Backdrop (gives solid glass surfaces real light to refract) */
+  body {
+    background-color: transparent;
+  }
+
+  /* Background Image Layer (/bg.jpg) behind all glass content */
   body::before {
     content: "";
     position: fixed;
     inset: 0;
     width: 100vw;
     height: 100vh;
-    background:
-      radial-gradient(ellipse 68% 48% at 15% 4%, rgba(37, 99, 235, 0.19) 0%, transparent 65%),
-      radial-gradient(ellipse 56% 42% at 86% 12%, rgba(245, 158, 11, 0.10) 0%, transparent 62%),
-      radial-gradient(ellipse 62% 45% at 50% 96%, rgba(16, 185, 129, 0.08) 0%, transparent 65%),
-      linear-gradient(180deg, var(--bg-base) 0%, var(--bg-sunken-inner) 100%);
+    background-color: var(--bg-base);
+    background-image:
+      radial-gradient(ellipse 72% 48% at 50% 18%, rgba(56, 189, 248, 0.14) 0%, transparent 68%),
+      url('/bg.jpg');
+    background-position: center center, center center;
+    background-size: cover, cover;
+    background-repeat: no-repeat, no-repeat;
+    opacity: 0.92;
     z-index: -2;
     pointer-events: none;
     transform: translate3d(0, 0, 0);
   }
 
   html.theme-white body::before {
-    background:
-      radial-gradient(ellipse 65% 48% at 14% 6%, rgba(56, 189, 248, 0.18) 0%, transparent 65%),
-      radial-gradient(ellipse 54% 40% at 86% 10%, rgba(251, 191, 36, 0.12) 0%, transparent 62%),
-      radial-gradient(ellipse 64% 46% at 50% 96%, rgba(99, 102, 241, 0.09) 0%, transparent 65%),
-      linear-gradient(180deg, #f5f8fd 0%, #e4ecf6 100%);
+    background-color: transparent;
+    background-image: url('/bg.jpg');
+    background-position: center center;
+    background-size: cover;
+    background-repeat: no-repeat;
+    filter: invert(1) hue-rotate(180deg) brightness(1.08);
+    opacity: 0.15;
   }
 
-  /* Precision Micro-Grid */
+  /* Atmospheric Depth Blooms + Precision Micro-Grid */
   body::after {
     content: "";
     position: fixed;
     inset: 0;
-    background-image:
-      linear-gradient(to right, rgba(255, 255, 255, 0.022) 1px, transparent 1px),
-      linear-gradient(to bottom, rgba(255, 255, 255, 0.022) 1px, transparent 1px);
-    background-size: 32px 32px;
+    background:
+      radial-gradient(ellipse 68% 48% at 15% 4%, rgba(37, 99, 235, 0.16) 0%, transparent 65%),
+      radial-gradient(ellipse 56% 42% at 86% 12%, rgba(245, 158, 11, 0.09) 0%, transparent 62%),
+      radial-gradient(ellipse 62% 45% at 50% 96%, rgba(16, 185, 129, 0.07) 0%, transparent 65%),
+      linear-gradient(to right, rgba(255, 255, 255, 0.018) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255, 255, 255, 0.018) 1px, transparent 1px);
+    background-size: 100% 100%, 100% 100%, 100% 100%, 32px 32px, 32px 32px;
     z-index: -1;
     pointer-events: none;
-    mask-image: radial-gradient(ellipse at 50% 30%, black 35%, transparent 88%);
-    -webkit-mask-image: radial-gradient(ellipse at 50% 30%, black 35%, transparent 88%);
     transform: translate3d(0, 0, 0);
   }
 
   html.theme-white body::after {
-    background-image:
-      linear-gradient(to right, rgba(15, 23, 42, 0.032) 1px, transparent 1px),
-      linear-gradient(to bottom, rgba(15, 23, 42, 0.032) 1px, transparent 1px);
-    background-size: 32px 32px;
+    background:
+      radial-gradient(ellipse 65% 48% at 14% 6%, rgba(56, 189, 248, 0.16) 0%, transparent 65%),
+      radial-gradient(ellipse 54% 40% at 86% 10%, rgba(251, 191, 36, 0.10) 0%, transparent 62%),
+      radial-gradient(ellipse 64% 46% at 50% 96%, rgba(99, 102, 241, 0.08) 0%, transparent 65%),
+      linear-gradient(to right, rgba(15, 23, 42, 0.028) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(15, 23, 42, 0.028) 1px, transparent 1px);
+    background-size: 100% 100%, 100% 100%, 100% 100%, 32px 32px, 32px 32px;
   }
 
   .font-mono {
@@ -405,6 +434,36 @@
   .glass-enter-3 { animation-delay: 110ms; }
   .glass-enter-4 { animation-delay: 165ms; }
 
+  /* Mother Container — Outer Frosted Glass Chassis Wrapping All Dashboard Modules */
+  .mother-container {
+    background: var(--mother-glass-bg);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
+    border: 1px solid var(--mother-border);
+    border-top: 1px solid var(--border-specular-top);
+    border-radius: 26px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    box-shadow: var(--mother-shadow);
+    position: relative;
+    overflow: hidden;
+    transform: translate3d(0, 0, 0);
+    contain: layout style;
+  }
+
+  .mother-container::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 8%;
+    right: 8%;
+    height: 1px;
+    background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.28) 35%, rgba(245, 158, 11, 0.35) 50%, rgba(56, 189, 248, 0.30) 65%, transparent 100%);
+    pointer-events: none;
+  }
+
   /* 1. Top Header — Solid Frosted Glass */
   .top-header {
     display: flex;
@@ -436,24 +495,98 @@
   }
 
   .brand-logo-wrap {
-    width: 46px;
-    height: 46px;
-    min-width: 46px;
+    width: 48px;
+    height: 48px;
+    min-width: 48px;
     border-radius: 13px;
     overflow: hidden;
-    border: 1px solid var(--border-subtle);
-    border-top: 1px solid var(--border-specular-top);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-top: 1px solid rgba(255, 255, 255, 0.30);
     background: var(--bg-brand-logo);
     display: flex;
     align-items: center;
     justify-content: center;
-    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+    box-shadow:
+      0 8px 20px rgba(0, 0, 0, 0.30),
+      0 0 0 1px rgba(245, 158, 11, 0.14),
+      inset 0 1px 0 rgba(255, 255, 255, 0.25);
     position: relative;
     transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
   }
 
+  html.theme-white .brand-logo-wrap {
+    border: 1px solid rgba(15, 23, 42, 0.14);
+    border-top: 1px solid rgba(255, 255, 255, 0.9);
+    box-shadow:
+      0 6px 16px rgba(15, 23, 42, 0.14),
+      0 0 0 1px rgba(217, 119, 6, 0.12);
+  }
+
   .brand-logo-wrap:hover {
     transform: scale(1.03);
+  }
+
+  /* Designed HIROTO AI Logotype */
+  .brand-wordmark {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    font-family: var(--font-display);
+    font-weight: 900;
+    line-height: 1;
+    letter-spacing: 0.06em;
+    user-select: none;
+  }
+
+  .brand-wordmark-main {
+    background: linear-gradient(180deg, #ffffff 18%, #cbd5e1 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    color: var(--text-main);
+    filter: drop-shadow(0 2px 10px rgba(255, 255, 255, 0.08));
+  }
+
+  html.theme-white .brand-wordmark-main {
+    background: linear-gradient(180deg, #0f172a 20%, #334155 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    filter: none;
+  }
+
+  .brand-wordmark-ai {
+    position: relative;
+    display: inline-block;
+    font-size: 0.94em;
+    font-weight: 900;
+    letter-spacing: 0.10em;
+    background: linear-gradient(135deg, #fef08a 0%, #fbbf24 46%, #d97706 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    color: var(--gold-primary);
+    filter: drop-shadow(0 2px 10px rgba(245, 158, 11, 0.25));
+  }
+
+  html.theme-white .brand-wordmark-ai {
+    background: linear-gradient(135deg, #d97706 0%, #b45309 62%, #78350f 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    filter: none;
+  }
+
+  .brand-wordmark-ai::after {
+    content: "";
+    position: absolute;
+    left: 1px;
+    right: 2px;
+    bottom: -3px;
+    height: 2px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--gold-primary) 0%, rgba(56, 189, 248, 0.85) 100%);
+    opacity: 0.9;
   }
 
   .brand-title {
@@ -1420,8 +1553,8 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 12px;
-    padding: 14px 0 16px;
+    gap: 10px;
+    padding: 8px 0 4px;
   }
 
   .footer-info {
@@ -1639,7 +1772,12 @@
   }
 
   /* Responsive Mobile Refinement (Keeps Layout Identical, Prevents Cramping) */
-  @media (max-width: 440px) {
+  @media (max-width: 480px) {
+    .mother-container {
+      border-radius: 22px;
+      padding: 11px;
+      gap: 11px;
+    }
     .top-header {
       padding: 12px 14px;
     }
