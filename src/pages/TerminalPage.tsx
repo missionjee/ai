@@ -3,6 +3,7 @@
  */
 
 import { useCallback, useState } from 'react'
+import { Smartphone } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useTerminal } from '@/hooks/useTerminal'
 import { PeriodHelper } from '@/engine/periodHelper'
@@ -87,7 +88,7 @@ export function TerminalPage() {
               onClick={installPwa}
               className="btn-pwa-install"
             >
-              <span>📲</span>
+              <Smartphone className="w-4 h-4 shrink-0" strokeWidth={2.2} />
               <span>Install Hiroto AI App (PWA)</span>
             </button>
           )}

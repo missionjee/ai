@@ -1,9 +1,9 @@
 /**
- * MetricsRow — Tokens / Win Streak / AI Consensus 3D Chiseled Summary Bar
- * Upgraded to match demo.html specification with 3-card chiseled grid and luminous values.
+ * MetricsRow — Tokens / Win Streak / AI Consensus Solid Glass Summary Bar
  */
 
 import { memo } from 'react'
+import { ArrowUpRight, Flame, Zap } from 'lucide-react'
 import type { PredictionResult } from '@/types'
 
 interface MetricsRowProps {
@@ -19,20 +19,27 @@ export const MetricsRow = memo(function MetricsRow({ tokensBalance, streak, pred
     : '--'
 
   return (
-    <section className="grid grid-cols-3 gap-2.5">
+    <section className="grid grid-cols-3 gap-2.5 glass-enter glass-enter-2">
       {/* Tokens Left (Interactive Trigger for Key Redemption) */}
       <div
         onClick={onClickTokens}
+        onKeyDown={onClickTokens ? (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            onClickTokens()
+          }
+        } : undefined}
         role={onClickTokens ? 'button' : undefined}
         tabIndex={onClickTokens ? 0 : undefined}
-        className="metric-box metric-tokens cursor-pointer select-none group transition-transform active:scale-95"
+        className="metric-box metric-tokens cursor-pointer select-none group active:scale-[0.97]"
         title="Click to Redeem License Key"
       >
-        <span className="metric-label flex items-center justify-center gap-1 group-hover:text-[#f59e0b] transition-colors">
-          Tokens Left ↗
+        <span className="metric-label group-hover:text-[var(--gold-primary)] transition-colors">
+          <span>Tokens Left</span>
+          <ArrowUpRight className="w-3 h-3 opacity-75 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" strokeWidth={2.4} />
         </span>
-        <span className="font-display text-[20px] sm:text-[22px] font-black leading-none flex items-center justify-center gap-1 text-[#fbbf24] metric-value">
-          <span className="text-[14px]">⚡</span>
+        <span className="font-display text-[20px] sm:text-[22px] font-black leading-none flex items-center justify-center gap-1 metric-value">
+          <Zap className="w-3.5 h-3.5 shrink-0 fill-current opacity-90" strokeWidth={2.4} />
           <span>{tokensBalance}</span>
         </span>
       </div>
@@ -42,9 +49,9 @@ export const MetricsRow = memo(function MetricsRow({ tokensBalance, streak, pred
         <span className="metric-label">
           Win Streak
         </span>
-        <span className="font-display text-[20px] sm:text-[22px] font-black leading-none flex items-center justify-center gap-1 text-[#34d399] metric-value">
+        <span className="font-display text-[20px] sm:text-[22px] font-black leading-none flex items-center justify-center gap-1 metric-value">
           <span>{streak}</span>
-          <span className="text-[14px]">🔥</span>
+          <Flame className="w-3.5 h-3.5 shrink-0 fill-current opacity-90" strokeWidth={2.4} />
         </span>
       </div>
 
@@ -53,11 +60,10 @@ export const MetricsRow = memo(function MetricsRow({ tokensBalance, streak, pred
         <span className="metric-label">
           AI Consensus
         </span>
-        <span className="font-display text-[20px] sm:text-[22px] font-black leading-none text-[#38bdf8] metric-value">
+        <span className="font-display text-[20px] sm:text-[22px] font-black leading-none metric-value">
           {consensus}
         </span>
       </div>
     </section>
   )
 })
-

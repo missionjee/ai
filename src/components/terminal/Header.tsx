@@ -1,12 +1,9 @@
 /**
- * Header Component — AMOLED 3D tactile top bar with quantum branding & status indicator
- * Upgraded to match demo.html specification:
- * - Removed sign out button, speaker button, and reload button as instructed.
- * - Retains live feed status pill with ambient glowing beacon.
- * - Adds quantum version badge and gold subline.
+ * Header Component — Solid Glassmorphism top bar with Hiroto v1 branding & status indicator
  */
 
 import { memo, useState, useEffect } from 'react'
+import { Moon, Sun } from 'lucide-react'
 
 interface HeaderProps {
   isLiveFeed: boolean
@@ -34,16 +31,19 @@ export const Header = memo(function Header({
   })
 
   useEffect(() => {
+    const themeMeta = document.querySelector('meta[name="theme-color"]')
     if (isWhiteTheme) {
       document.documentElement.classList.add('theme-white')
       document.documentElement.setAttribute('data-theme', 'white')
       document.body.classList.add('theme-white')
       localStorage.setItem('hiroto_theme', 'white')
+      if (themeMeta) themeMeta.setAttribute('content', '#eaf0f8')
     } else {
       document.documentElement.classList.remove('theme-white')
       document.documentElement.setAttribute('data-theme', 'dark')
       document.body.classList.remove('theme-white')
       localStorage.setItem('hiroto_theme', 'dark')
+      if (themeMeta) themeMeta.setAttribute('content', '#060911')
     }
   }, [isWhiteTheme])
 
@@ -52,7 +52,7 @@ export const Header = memo(function Header({
   }
 
   return (
-    <header className="top-header">
+    <header className="top-header glass-enter glass-enter-1">
       {/* Brand Area */}
       <div className="flex items-center gap-3.5">
         <div className="brand-logo-wrap">
@@ -63,7 +63,7 @@ export const Header = memo(function Header({
             HIROTO
           </h1>
           <div className="flex items-center">
-            <span className="font-mono text-[9px] font-semibold text-[#f59e0b] bg-amber-500/10 border border-amber-500/20 px-1.5 py-0.5 rounded tracking-wider version-badge">
+            <span className="font-mono text-[9px] font-semibold px-1.5 py-0.5 rounded tracking-wider version-badge">
               ENGINE v1
             </span>
           </div>
@@ -76,10 +76,10 @@ export const Header = memo(function Header({
           type="button"
           onClick={toggleTheme}
           className="theme-toggle-btn"
-          title={isWhiteTheme ? 'Switch to AMOLED Dark Theme' : 'Switch to White Theme'}
-          aria-label="Toggle White Theme"
+          title={isWhiteTheme ? 'Switch to Obsidian Glass Theme' : 'Switch to Frosted Light Theme'}
+          aria-label="Toggle Theme"
         >
-          {isWhiteTheme ? '🌙' : '☀️'}
+          {isWhiteTheme ? <Moon className="w-4 h-4" strokeWidth={2.2} /> : <Sun className="w-4 h-4" strokeWidth={2.2} />}
         </button>
         <div className={`status-pill ${isGreen ? '' : 'syncing'}`}>
           <span className="pulse-dot" />
@@ -89,4 +89,3 @@ export const Header = memo(function Header({
     </header>
   )
 })
-

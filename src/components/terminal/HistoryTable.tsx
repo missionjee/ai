@@ -1,6 +1,5 @@
 /**
- * HistoryTable — Draw history with 3D tactile bevels, strict column proportions,
- * and authentic quantum styling matching demo.html.
+ * HistoryTable — Solid glass draw history with strict column proportions
  */
 
 import { memo, useMemo, useRef, useEffect } from 'react'
@@ -42,7 +41,7 @@ function OutcomeBadge({ item, actual }: { item: HistoryEntry; actual: string | n
 }
 
 function SignalBadge({ type, isPass }: { type: string | null; isPass?: boolean }) {
-  if (!type) return <span className="text-[#64748b] text-[11px] font-mono">--</span>
+  if (!type) return <span className="text-[var(--text-muted)] text-[11px] font-mono">--</span>
   const upper = type.toUpperCase()
   const variant = isPass ? 'PASS' : (upper === 'BIG' ? 'BIG' : upper === 'SMALL' ? 'SMALL' : 'PASS')
   return (
@@ -103,14 +102,13 @@ export const HistoryTable = memo(function HistoryTable({ history, activeFilter, 
     }
   }, [newTopIssue])
 
-
   const emptyMsg =
     activeFilter === 'ALL'
       ? 'No draw history recorded yet.'
       : `No ${activeFilter.toLowerCase()} recorded in draw history.`
 
   return (
-    <section className="history-card">
+    <section className="history-card glass-enter glass-enter-4">
       {/* Header & Filter Pills */}
       <div className="history-header">
         <h2 className="history-title">Draw History</h2>
@@ -150,7 +148,7 @@ export const HistoryTable = memo(function HistoryTable({ history, activeFilter, 
           <tbody>
             {items.length === 0 ? (
               <tr>
-                <td colSpan={4} className="px-4 py-8 text-center text-[12px] text-[#64748b]">
+                <td colSpan={4} className="px-4 py-8 text-center text-[12px] text-[var(--text-muted)]">
                   {emptyMsg}
                 </td>
               </tr>
@@ -177,11 +175,7 @@ export const HistoryTable = memo(function HistoryTable({ history, activeFilter, 
                     <td className="col-result">
                       {actualType ? (
                         <div className="result-group">
-                          <span
-                            className={cn(
-                              actualType === 'BIG' ? 'text-[#fb7185]' : 'text-[#38bdf8]'
-                            )}
-                          >
+                          <span className={actualType === 'BIG' ? 'result-big' : 'result-small'}>
                             {actualType}
                           </span>
                           <span className="result-num-chip">
@@ -189,7 +183,7 @@ export const HistoryTable = memo(function HistoryTable({ history, activeFilter, 
                           </span>
                         </div>
                       ) : (
-                        <span className="text-[#64748b] text-[11px] font-mono">Waiting...</span>
+                        <span className="text-[var(--text-muted)] text-[11px] font-mono">Waiting...</span>
                       )}
                     </td>
                     <td className="col-outcome">
@@ -208,4 +202,3 @@ export const HistoryTable = memo(function HistoryTable({ history, activeFilter, 
     </section>
   )
 })
-

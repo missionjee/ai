@@ -1,9 +1,9 @@
 /**
- * TokenModal Component — Inbuilt AI Token Packages & License Key Redemption Modal
- * Matches main dashboard dark tinted glass design system.
+ * TokenModal Component — Solid Frosted Glass License Key Activation Modal
  */
 
 import { useState, useCallback, useEffect } from 'react'
+import { ArrowUpRight, KeyRound, Loader2, X, Zap } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { supabaseClient } from '@/services/supabase'
 
@@ -29,17 +29,19 @@ export function TokenModal({ isOpen, tokensBalance, onClose, onRedeemed }: Token
     }
   }, [isOpen])
 
-  // Prevent background scrolling when modal is open
+  // Prevent background scrolling and support Escape close when modal is open
   useEffect(() => {
-    if (isOpen) {
-      document.body.style.overflow = 'hidden'
-    } else {
-      document.body.style.overflow = ''
+    if (!isOpen) return
+    document.body.style.overflow = 'hidden'
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
     }
+    window.addEventListener('keydown', onKeyDown)
     return () => {
       document.body.style.overflow = ''
+      window.removeEventListener('keydown', onKeyDown)
     }
-  }, [isOpen])
+  }, [isOpen, onClose])
 
   const formatKey = useCallback((raw: string): string => {
     const cleaned = raw.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 12)
@@ -70,7 +72,7 @@ export function TokenModal({ isOpen, tokensBalance, onClose, onRedeemed }: Token
       const result = await supabaseClient.loginWithKey(keyValue)
       if (result.success) {
         const bal = result.session?.tokens_balance ?? supabaseClient.getTokenBalance()
-        setStatusMsg({ text: `✓ Key Activated! ${bal} tokens credited.`, type: 'success' })
+        setStatusMsg({ text: `Key Activated! ${bal} tokens credited.`, type: 'success' })
         if (onRedeemed) onRedeemed()
         setTimeout(() => {
           onClose()
@@ -97,41 +99,43 @@ export function TokenModal({ isOpen, tokensBalance, onClose, onRedeemed }: Token
   const maxCount = 14
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 token-modal-backdrop animate-fadeIn">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 token-modal-backdrop">
       {/* Click Outside Backdrop */}
       <div className="absolute inset-0" onClick={onClose} />
 
       {/* Modal Dialog Card */}
       <div className="relative z-10 w-full max-w-[420px] rounded-[20px] p-5 sm:p-6 flex flex-col gap-4 token-modal-card">
         {/* Header with Title & Close Button */}
-        <div className="flex items-center justify-between pb-3 border-b token-modal-header">
-          <div className="flex items-center gap-2.5">
-            <span className="text-[18px]">🔑</span>
+        <div className="flex items-center justify-between pb-3.5 token-modal-header">
+          <div className="flex items-center gap-3">
+            <div className="token-modal-icon-badge">
+              <KeyRound className="w-4 h-4" strokeWidth={2.3} />
+            </div>
             <div>
               <h2 className="font-display font-black text-[15px] sm:text-[16px] tracking-[0.8px] leading-tight token-modal-title">
                 REDEEM ACCESS KEY
               </h2>
-              <span className="text-[9.5px] font-extrabold uppercase tracking-[1.4px] bg-gradient-to-r from-[#00ffcc] to-[#38bdf8] bg-clip-text text-transparent token-modal-subtitle">
+              <span className="text-[9.5px] font-extrabold uppercase tracking-[1.4px] token-modal-subtitle">
                 LICENSE KEY ACTIVATION
               </span>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="w-7 h-7 rounded-full flex items-center justify-center transition-all text-[12px] cursor-pointer token-modal-close"
+            className="w-7 h-7 rounded-full flex items-center justify-center transition-all cursor-pointer token-modal-close"
             aria-label="Close"
           >
-            ✕
+            <X className="w-3.5 h-3.5" strokeWidth={2.4} />
           </button>
         </div>
 
         {/* Current Token Balance Indicator */}
         <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl token-modal-balance">
           <span className="text-[11px] font-bold uppercase tracking-wider token-modal-balance-label">
-            Current Balance:
+            Current Balance
           </span>
           <span className="font-display text-[14px] font-black flex items-center gap-1.5 token-modal-balance-val">
-            <span>⚡</span>
+            <Zap className="w-3.5 h-3.5 fill-current" strokeWidth={2.4} />
             <span>{tokensBalance} Tokens Remaining</span>
           </span>
         </div>
@@ -167,7 +171,11 @@ export function TokenModal({ isOpen, tokensBalance, onClose, onRedeemed }: Token
             disabled={isLoading || keyValue.length < 14}
             className="w-full btn-copy-signal justify-center py-3 text-[13px] font-black tracking-[1px] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-all active:scale-[0.98]"
           >
-            <span>{isLoading ? '⏳' : '⚡'}</span>
+            {isLoading ? (
+              <Loader2 className="w-4 h-4 animate-spin" strokeWidth={2.4} />
+            ) : (
+              <Zap className="w-4 h-4 fill-current" strokeWidth={2.4} />
+            )}
             <span>{isLoading ? 'VERIFYING KEY...' : 'REDEEM KEY'}</span>
           </button>
 
@@ -175,10 +183,10 @@ export function TokenModal({ isOpen, tokensBalance, onClose, onRedeemed }: Token
           {statusMsg && (
             <div
               className={cn(
-                'text-[11.5px] text-center font-bold px-3 py-2 rounded-lg border transition-all animate-fadeIn',
-                statusMsg.type === 'error' && 'text-[#fb7185] bg-[#fb7185]/10 border-[#fb7185]/30',
-                statusMsg.type === 'success' && 'text-[#34d399] bg-[#34d399]/10 border-[#34d399]/30',
-                statusMsg.type === 'info' && 'text-[#00ffcc] bg-[#00ffcc]/10 border-[#00ffcc]/30'
+                'text-[11.5px] text-center font-bold px-3 py-2 rounded-lg border transition-all animate-fade-in',
+                statusMsg.type === 'error' && 'text-[var(--crimson-signal)] bg-rose-500/10 border-rose-500/30',
+                statusMsg.type === 'success' && 'text-[var(--emerald-accent)] bg-emerald-500/10 border-emerald-500/30',
+                statusMsg.type === 'info' && 'text-[var(--cobalt-signal)] bg-sky-500/10 border-sky-500/30'
               )}
             >
               {statusMsg.text}
@@ -187,13 +195,16 @@ export function TokenModal({ isOpen, tokensBalance, onClose, onRedeemed }: Token
         </div>
 
         {/* Minimal Telegram Support / Purchase Link */}
-        <div className="pt-2 border-t border-white/[0.07] text-center">
+        <div className="pt-2.5 token-modal-footer text-center">
           <button
             onClick={openTelegram}
-            className="text-[11px] font-bold text-[#38bdf8] hover:text-[#7dd3fc] transition-colors inline-flex items-center gap-1.5 cursor-pointer bg-transparent border-none p-0"
+            className="text-[11px] font-bold text-[var(--cobalt-signal)] hover:opacity-80 transition-opacity inline-flex items-center gap-1 cursor-pointer bg-transparent border-none p-0"
           >
             <span>Need an access key or tokens?</span>
-            <span className="underline underline-offset-2">Contact @hirotoaii ↗</span>
+            <span className="underline underline-offset-2 inline-flex items-center gap-0.5">
+              <span>Contact @hirotoaii</span>
+              <ArrowUpRight className="w-3 h-3" strokeWidth={2.4} />
+            </span>
           </button>
         </div>
       </div>

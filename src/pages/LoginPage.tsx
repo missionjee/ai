@@ -1,10 +1,10 @@
 /**
- * Login / Access Gateway Page
- * Replaces index.html — React + TypeScript + Tailwind
+ * Login / Access Gateway Page — Solid Frosted Glassmorphism
  */
 
 import { useState, useCallback, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { Activity, ArrowRight, Lock, ShieldCheck, Smartphone, Zap } from 'lucide-react'
 import { supabaseClient } from '@/services/supabase'
 import { cn } from '@/lib/utils'
 
@@ -71,7 +71,7 @@ export function LoginPage() {
     try {
       const result = await supabaseClient.loginWithKey(keyValue)
       if (result.success) {
-        setStatusMsg({ text: '✓ Access Granted! Entering Terminal...', type: 'success' })
+        setStatusMsg({ text: 'Access Granted! Entering Terminal...', type: 'success' })
         setTimeout(() => {
           navigate('/terminal', { replace: true })
         }, 500)
@@ -100,54 +100,32 @@ export function LoginPage() {
   return (
     <div className="min-h-screen flex items-center justify-center px-4 py-6 relative overflow-x-hidden">
       {/* Login Card Container */}
-      <div className="relative z-10 w-full max-w-[420px]">
-        <div
-          className="rounded-[20px] p-[34px_26px] relative overflow-hidden"
-          style={{
-            background: 'linear-gradient(180deg, #0e1219 0%, #06080c 100%)',
-            border: '1px solid #263143',
-            borderTop: '1px solid rgba(255,255,255,0.18)',
-            borderBottom: '3px solid #000000',
-            boxShadow: '0 20px 50px rgba(0,0,0,0.9), inset 0 1px 0 rgba(255,255,255,0.08)',
-          }}
-        >
+      <div className="relative z-10 w-full max-w-[420px] glass-enter glass-enter-1">
+        <div className="login-glass-card">
           {/* Brand */}
           <div className="text-center mb-6">
-            <div
-              className="w-[62px] h-[62px] mx-auto mb-[14px] rounded-[16px] overflow-hidden bg-black flex items-center justify-center"
-              style={{
-                border: '1px solid #f5b335',
-                boxShadow: '0 6px 16px rgba(0,0,0,0.7)',
-              }}
-            >
+            <div className="login-logo-frame">
               <img src="/logo.jpg" alt="HIROTO AI" className="w-full h-full object-cover" />
             </div>
-            <h1 className="font-display font-black text-[22px] tracking-[1.2px] text-white mb-1">
+            <h1 className="font-display font-black text-[22px] tracking-[1.2px] text-[var(--text-main)] mb-1">
               HIROTO AI
             </h1>
-            <p className="text-[11px] text-[#f5b335] font-extrabold tracking-[0.8px]">
+            <p className="text-[11px] text-[var(--gold-primary)] font-extrabold tracking-[0.8px]">
               SIGNAL GATEWAY v1
             </p>
           </div>
 
           {/* Device Guard Badge */}
-          <div
-            className="flex items-center justify-center gap-1.5 mx-auto mb-5 rounded-lg px-3.5 py-1.5 text-[11px] font-bold text-[#10b981] w-fit"
-            style={{
-              background: 'linear-gradient(180deg, #062319 0%, #02110c 100%)',
-              border: '1px solid #065f46',
-              borderTop: '1px solid #059669',
-              borderBottom: '2px solid #000000',
-            }}
-          >
-            <span>🔒</span> Single-Device Security Active
+          <div className="login-security-pill">
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0" strokeWidth={2.4} />
+            <span>Single-Device Security Active</span>
           </div>
 
           {/* Key Input */}
           <div className="mb-[18px]">
-            <div className="flex justify-between items-center text-[11px] font-extrabold uppercase tracking-[1px] text-[#94a3b8] mb-2">
+            <div className="flex justify-between items-center text-[11px] font-extrabold uppercase tracking-[1px] text-[var(--text-secondary)] mb-2">
               <span>License Access Key</span>
-              <span className="font-mono text-[#f5b335]">{charCount} / {maxCount}</span>
+              <span className="font-mono text-[var(--gold-primary)]">{charCount} / {maxCount}</span>
             </div>
             <input
               type="text"
@@ -161,18 +139,14 @@ export function LoginPage() {
               autoComplete="off"
               spellCheck={false}
               className={cn(
-                'w-full rounded-[12px] px-4 py-[14px] font-mono text-[17px] font-extrabold text-white tracking-[2px] text-center uppercase outline-none transition-all duration-200',
-                'bg-[#030507]',
-                hasError
-                  ? 'border border-[#e11d48] border-b-[#e11d48] border-b-2'
-                  : 'border border-[#1e293b] border-t-[#0a0d14] border-b-2 border-b-[#334155] focus:border-[#f5b335] focus:border-b-[#f5b335] focus:bg-[#06090d]',
-                'placeholder:text-[#64748b] placeholder:text-[13px] placeholder:tracking-[1px] placeholder:normal-case placeholder:font-normal',
-                'shadow-[inset_0_2px_5px_rgba(0,0,0,0.9)]'
+                'w-full rounded-[12px] px-4 py-[14px] font-mono text-[17px] font-extrabold tracking-[2px] text-center uppercase outline-none transition-all duration-200 token-modal-input',
+                'placeholder:text-[var(--text-muted)] placeholder:text-[13px] placeholder:tracking-[1px] placeholder:normal-case placeholder:font-normal',
+                hasError && 'input-error'
               )}
             />
           </div>
 
-          {/* 3D Gold Submit Button */}
+          {/* Solid Action Submit Button */}
           <button
             onClick={verifyKey}
             disabled={isLoading}
@@ -186,9 +160,9 @@ export function LoginPage() {
             <p
               className={cn(
                 'mt-3.5 text-[12px] text-center font-bold',
-                statusMsg.type === 'error' && 'text-[#fb7185]',
-                statusMsg.type === 'success' && 'text-[#10b981]',
-                statusMsg.type === 'info' && 'text-[#f5b335]'
+                statusMsg.type === 'error' && 'text-[var(--crimson-signal)]',
+                statusMsg.type === 'success' && 'text-[var(--emerald-accent)]',
+                statusMsg.type === 'info' && 'text-[var(--gold-primary)]'
               )}
             >
               {statusMsg.text}
@@ -200,56 +174,42 @@ export function LoginPage() {
             <div className="mt-4 text-center">
               <button
                 onClick={() => navigate('/terminal')}
-                className="w-full rounded-[10px] px-4 py-2.5 text-[12px] font-bold text-white transition-all hover:brightness-110"
-                style={{
-                  background: 'linear-gradient(180deg, #1e293b 0%, #0f172a 100%)',
-                  border: '1px solid #334155',
-                  borderTop: '1px solid #475569',
-                  borderBottom: '2px solid #000',
-                  boxShadow: '0 4px 10px rgba(0,0,0,0.4)',
-                }}
+                className="login-resume-btn inline-flex items-center justify-center gap-1.5"
               >
-                Resume Active Session →
+                <span>Resume Active Session</span>
+                <ArrowRight className="w-3.5 h-3.5" strokeWidth={2.4} />
               </button>
             </div>
           )}
 
           {/* Feature Badges */}
-          <div className="grid grid-cols-2 gap-2 mt-[22px] pt-[18px] border-t border-[#1e293b]">
-            {[
-              { icon: '⚡', label: '1 Token = 1 Round' },
-              { icon: '🔒', label: 'Anti-Multi Device' },
-              { icon: '🎯', label: 'Real-time Sync' },
-              { icon: '📱', label: 'PWA Standalone' },
-            ].map(({ icon, label }) => (
-              <div
-                key={label}
-                className="flex items-center gap-1.5 text-[11px] text-[#94a3b8] font-semibold rounded-lg px-2.5 py-1.5"
-                style={{
-                  background: 'rgba(255,255,255,0.02)',
-                  border: '1px solid #1e2533',
-                }}
-              >
-                <span className="text-[#f5b335]">{icon}</span> {label}
-              </div>
-            ))}
+          <div className="grid grid-cols-2 gap-2 mt-[22px] pt-[18px] border-t border-[var(--border-edge)]">
+            <div className="login-feature-chip">
+              <Zap className="w-3.5 h-3.5 text-[var(--gold-primary)] shrink-0" strokeWidth={2.3} />
+              <span>1 Token = 1 Round</span>
+            </div>
+            <div className="login-feature-chip">
+              <Lock className="w-3.5 h-3.5 text-[var(--gold-primary)] shrink-0" strokeWidth={2.3} />
+              <span>Anti-Multi Device</span>
+            </div>
+            <div className="login-feature-chip">
+              <Activity className="w-3.5 h-3.5 text-[var(--gold-primary)] shrink-0" strokeWidth={2.3} />
+              <span>Real-time Sync</span>
+            </div>
+            <div className="login-feature-chip">
+              <Smartphone className="w-3.5 h-3.5 text-[var(--gold-primary)] shrink-0" strokeWidth={2.3} />
+              <span>PWA Standalone</span>
+            </div>
           </div>
 
           {/* PWA Install Button */}
           {deferredPrompt && (
             <button
               onClick={installPwa}
-              className="w-full mt-4 rounded-[12px] py-[11px] text-[12px] font-extrabold flex items-center justify-center gap-2 transition-all duration-200 hover:brightness-115 hover:-translate-y-px"
-              style={{
-                background: 'linear-gradient(180deg, #1e293b 0%, #0f172a 100%)',
-                border: '1px solid #38bdf8',
-                borderTop: '1px solid #7dd3fc',
-                borderBottom: '2px solid #0369a1',
-                color: '#38bdf8',
-                boxShadow: '0 4px 15px rgba(56,189,248,0.15)',
-              }}
+              className="w-full mt-4 btn-pwa-install justify-center"
             >
-              <span>📲 Install Hiroto AI App (PWA)</span>
+              <Smartphone className="w-4 h-4 shrink-0" strokeWidth={2.2} />
+              <span>Install Hiroto AI App (PWA)</span>
             </button>
           )}
         </div>

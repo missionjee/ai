@@ -1,9 +1,9 @@
 /**
- * PredictionHero — Main prediction hero card with 3D tactile depth
- * Ported directly to match demo.html layout, typography, scanlines, and Sovereign Gold action button.
+ * PredictionHero — Main solid-glass prediction hero card
  */
 
 import { memo, useState } from 'react'
+import { Check, Copy, Crosshair, Flame, KeyRound, Lock, PauseCircle, RotateCcw, ShieldCheck, Zap } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useCountdown } from '@/hooks/useCountdown'
 import type { PredictionResult } from '@/types'
@@ -13,7 +13,7 @@ function CountdownClock({ countdown, isUrgent }: { countdown?: string; isUrgent?
   const display = countdown ?? hook.formatted
   const urgent = isUrgent ?? hook.isUrgent
   return (
-    <div className="countdown-box">
+    <div className={cn('countdown-box', urgent && 'urgent')}>
       <span className="countdown-label">DRAW IN</span>
       <span className={cn('countdown-timer', urgent && 'urgent')}>
         {display}
@@ -57,6 +57,12 @@ export const PredictionHero = memo(function PredictionHero({
       : '0 · 1 · 2 · 3 · 4'
 
   const confidence = isLocked ? 0 : (prediction?.confidence || 0)
+  const isPass = Boolean(prediction && (prediction.tier === 'PASS' || prediction.recommendedStake === '0U'))
+  const isL3 = Boolean(!isPass && (prediction?.tier === 'MAX-COVER-L3' || prediction?.recoveryLevel === 3 || (prediction as any)?.recovery_level === 3))
+  const isL2 = Boolean(!isPass && !isL3 && (prediction?.tier === 'RECOVERY-L2' || prediction?.recoveryLevel === 2 || (prediction as any)?.recovery_level === 2))
+  const isResetL1 = Boolean(!isPass && !isL3 && !isL2 && prediction?.tier === 'RESET-L1')
+  const isSniper = Boolean(!isPass && !isL3 && !isL2 && !isResetL1 && (prediction?.tier === 'SNIPER' || prediction?.isSniper))
+
   const defaultLuckyBig = [7, 8]
   const defaultLuckySmall = [2, 3]
   let parsedRawDigits: [number, number] | null = null
@@ -94,7 +100,7 @@ export const PredictionHero = memo(function PredictionHero({
   }
 
   return (
-    <main className="prediction-hero" id="predictionHero">
+    <main className="prediction-hero glass-enter glass-enter-3" id="predictionHero">
       {/* Target Period & Countdown Header */}
       <div className="hero-top">
         <div className="period-badge-wrap">
@@ -106,29 +112,55 @@ export const PredictionHero = memo(function PredictionHero({
 
       {/* Main Prediction Banner */}
       <div className="hero-main-banner">
-        <div className={cn('signal-banner', signalKey)}>
-          <span className="signal-tag whitespace-nowrap overflow-hidden text-ellipsis max-w-full block">
-            {isLocked && <span>🔒 SIGNAL LOCKED</span>}
-            {!isLocked && (prediction?.tier === 'PASS' || prediction?.recommendedStake === '0U') && (
-              <span className="text-amber-400">⏸️ 0U [PASS - FILTERED GATE]</span>
+        <div key={`${signalKey}-${periodLabel}`} className={cn('signal-banner', signalKey)}>
+          <span className="signal-tag">
+            {isLocked && (
+              <>
+                <Lock className="w-3 h-3 shrink-0" strokeWidth={2.5} />
+                <span>SIGNAL LOCKED</span>
+              </>
             )}
-            {!isLocked && !(prediction?.tier === 'PASS' || prediction?.recommendedStake === '0U') && (prediction?.tier === 'MAX-COVER-L3' || prediction?.recoveryLevel === 3 || (prediction as any)?.recovery_level === 3) && (
-              <span>🔥 v1 L3 [4U MAX COVER]</span>
+            {!isLocked && isPass && (
+              <span className="inline-flex items-center gap-1.5 text-[var(--gold-primary)]">
+                <PauseCircle className="w-3 h-3 shrink-0" strokeWidth={2.5} />
+                <span>0U [PASS - FILTERED GATE]</span>
+              </span>
             )}
-            {!isLocked && !(prediction?.tier === 'PASS' || prediction?.recommendedStake === '0U') && (prediction?.tier === 'RECOVERY-L2' || prediction?.recoveryLevel === 2 || (prediction as any)?.recovery_level === 2) && (
-              <span>🛡️ v1 L2 [2U RECOVERY]</span>
+            {!isLocked && isL3 && (
+              <>
+                <Flame className="w-3 h-3 shrink-0" strokeWidth={2.5} />
+                <span>v1 L3 [4U MAX COVER]</span>
+              </>
             )}
-            {!isLocked && !(prediction?.tier === 'PASS' || prediction?.recommendedStake === '0U') && prediction?.tier === 'RESET-L1' && (
-              <span>🛑 v1 L1 [1U BASE] (RESET)</span>
+            {!isLocked && isL2 && (
+              <>
+                <ShieldCheck className="w-3 h-3 shrink-0" strokeWidth={2.5} />
+                <span>v1 L2 [2U RECOVERY]</span>
+              </>
             )}
-            {!isLocked && !(prediction?.tier === 'PASS' || prediction?.recommendedStake === '0U') && (prediction?.tier === 'SNIPER' || prediction?.isSniper) && !(prediction?.tier === 'MAX-COVER-L3' || prediction?.tier === 'RECOVERY-L2' || prediction?.tier === 'RESET-L1' || (prediction?.recoveryLevel && prediction.recoveryLevel > 1) || ((prediction as any)?.recovery_level && (prediction as any).recovery_level > 1)) && (
-              <span>🎯 v1 SNIPER [{prediction?.recommendedStake || '2U'}]</span>
+            {!isLocked && isResetL1 && (
+              <>
+                <RotateCcw className="w-3 h-3 shrink-0" strokeWidth={2.5} />
+                <span>v1 L1 [1U BASE] (RESET)</span>
+              </>
             )}
-            {!isLocked && !(prediction?.tier === 'PASS' || prediction?.recommendedStake === '0U') && (!prediction?.isSniper && (!prediction?.tier || prediction?.tier === 'STANDARD')) && prediction && !(prediction?.tier === 'MAX-COVER-L3' || prediction?.tier === 'RECOVERY-L2' || prediction?.tier === 'RESET-L1' || (prediction?.recoveryLevel && prediction.recoveryLevel > 1) || ((prediction as any)?.recovery_level && (prediction as any).recovery_level > 1)) && (
-              <span>⚡ v1 CORE [{prediction?.recommendedStake || '1U'}]</span>
+            {!isLocked && isSniper && (
+              <>
+                <Crosshair className="w-3 h-3 shrink-0" strokeWidth={2.5} />
+                <span>v1 SNIPER [{prediction?.recommendedStake || '2U'}]</span>
+              </>
+            )}
+            {!isLocked && prediction && !isPass && !isL3 && !isL2 && !isResetL1 && !isSniper && (
+              <>
+                <Zap className="w-3 h-3 shrink-0" strokeWidth={2.5} />
+                <span>v1 CORE [{prediction?.recommendedStake || '1U'}]</span>
+              </>
             )}
             {!isLocked && !prediction && (
-              <span>⚡ SYNCING FEED...</span>
+              <>
+                <Zap className="w-3 h-3 shrink-0 animate-pulse" strokeWidth={2.5} />
+                <span>SYNCING FEED...</span>
+              </>
             )}
           </span>
           <span className="signal-text">{signalText}</span>
@@ -142,15 +174,13 @@ export const PredictionHero = memo(function PredictionHero({
             <div className="confidence-wrap">
               <div className="confidence-header">
                 <span>Quantitative Model Confidence</span>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 shrink-0">
                   {prediction?.recommendedStake && prediction.status !== 'HOLD' && (
                     <span className={cn(
-                      "text-[10px] font-bold px-1.5 py-0.5 rounded border stake-tag",
-                      (prediction.recommendedStake === '0U' || prediction.tier === 'PASS')
-                        ? "bg-amber-500/10 text-amber-400 border-amber-500/30"
-                        : "bg-[#00ffcc]/10 text-[#00ffcc] border-[#00ffcc]/30"
+                      'text-[10px] font-bold px-2 py-0.5 rounded-md border stake-tag',
+                      isPass && 'stake-pass'
                     )}>
-                      {(prediction.recommendedStake === '0U' || prediction.tier === 'PASS') ? 'ACTION: 0U [PASS]' : `STAKE: ${prediction.recommendedStake}`}
+                      {isPass ? 'ACTION: 0U [PASS]' : `STAKE: ${prediction.recommendedStake}`}
                     </span>
                   )}
                   <strong>{confidence}%</strong>
@@ -158,7 +188,7 @@ export const PredictionHero = memo(function PredictionHero({
               </div>
               <div className="confidence-track">
                 <div
-                  className="confidence-fill"
+                  className={cn('confidence-fill', isPass && 'pass-mode')}
                   style={{ width: `${Math.min(100, Math.max(0, confidence))}%` }}
                 />
               </div>
@@ -178,7 +208,7 @@ export const PredictionHero = memo(function PredictionHero({
                 onClick={handleCopy}
                 className={cn('btn-copy-signal', isCopied && 'copied')}
               >
-                <span>{isCopied ? '✓' : '📋'}</span>
+                {isCopied ? <Check className="w-4 h-4 shrink-0" strokeWidth={2.6} /> : <Copy className="w-3.5 h-3.5 shrink-0" strokeWidth={2.4} />}
                 <span>{isCopied ? 'COPIED!' : 'Copy'}</span>
               </button>
             </div>
@@ -203,7 +233,7 @@ export const PredictionHero = memo(function PredictionHero({
               onClick={onUnlockTokens}
               className="w-full btn-copy-signal justify-center py-3 text-[13px] font-black tracking-[0.8px]"
             >
-              <span>🔑</span>
+              <KeyRound className="w-4 h-4 shrink-0" strokeWidth={2.4} />
               <span>REDEEM ACCESS KEY</span>
             </button>
           </div>
@@ -212,4 +242,3 @@ export const PredictionHero = memo(function PredictionHero({
     </main>
   )
 })
-
