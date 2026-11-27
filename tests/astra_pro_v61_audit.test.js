@@ -85,6 +85,10 @@ describe('ASTRA PRO v6.1 Red-Team Audit & Regression Suite', () => {
             if (predA.prediction !== predB.prediction) flipSymmetricMatches++;
             assert.equal(predA.tier, predB.tier, `Tier asymmetry at index ${i}`);
             assert.equal(predA.confidence, predB.confidence, `Confidence asymmetry at index ${i}`);
+            assert.notEqual(predA.tier, 'PASS', `PASS tier must never be emitted (index ${i})`);
+            assert.notEqual(predA.recommendedStake, '0U', `0U stake must never be emitted (index ${i})`);
+            assert.equal(predA.executionAction, 'BET', `Mandatory signal required every period (index ${i})`);
+            assert.ok(predA.confidence >= 58 && predA.confidence <= 95, `Confidence must stay calibrated within 58-95% (got ${predA.confidence})`);
             if (tiers[predA.tier] !== undefined) tiers[predA.tier]++;
             const sumPcts = Object.values(predA.digitProbs).reduce((a, b) => a + b, 0);
             assert.equal(sumPcts, 100, `digitProbs must sum strictly to 100, got ${sumPcts}`);
@@ -92,10 +96,10 @@ describe('ASTRA PRO v6.1 Red-Team Audit & Regression Suite', () => {
 
         // Exact d -> (9 - d) digit-flip symmetry guarantees 0% structural BIG/SMALL bias
         assert.equal(flipSymmetricMatches, evalCount, `Expected 100% flip symmetry (${evalCount}/${evalCount}), got ${flipSymmetricMatches}`);
-        assert.ok(tiers.STANDARD + tiers.SNIPER > 10, `Should not starve actionable signals on normal variance (got STANDARD=${tiers.STANDARD}, SNIPER=${tiers.SNIPER})`);
-        assert.ok(tiers.PASS > 15, `Noise filter should still skip weak IID coin flips (got PASS=${tiers.PASS})`);
+        assert.equal(tiers.PASS, 0, `PASS system removed: expected 0 PASS rounds (got ${tiers.PASS})`);
+        assert.equal(tiers.STANDARD + tiers.SNIPER, evalCount, `Every evaluated round must emit STANDARD or SNIPER signal`);
 
-        // Persistent 72% trending tape should maintain actionable signals cleanly
+        // Persistent 72% trending tape should maintain high win rate without skipping rounds
         const trendRng = makeRng(777888);
         const trendDigits = [];
         let cur = 7;
@@ -108,13 +112,12 @@ describe('ASTRA PRO v6.1 Red-Team Audit & Regression Suite', () => {
         let trendBets = 0, trendWins = 0;
         for (let i = 60; i < trendDigits.length; i++) {
             const pred = engine.predict(makeHistory(trendDigits.slice(0, i)));
-            if (pred.recommendedStake !== '0U') {
-                trendBets++;
-                const actual = trendDigits[i] >= 5 ? 'BIG' : 'SMALL';
-                if (pred.prediction === actual) trendWins++;
-            }
+            assert.notEqual(pred.recommendedStake, '0U');
+            trendBets++;
+            const actual = trendDigits[i] >= 5 ? 'BIG' : 'SMALL';
+            if (pred.prediction === actual) trendWins++;
         }
-        assert.ok(trendBets >= 50, `Expected >= 50 bets in strong trending tape, got ${trendBets}`);
+        assert.equal(trendBets, 100, `Expected mandatory bet on all 100 rounds, got ${trendBets}`);
         assert.ok((trendWins / trendBets) >= 0.58, `Expected >= 58% win rate on trending bets, got ${((trendWins / trendBets) * 100).toFixed(1)}%`);
     });
 

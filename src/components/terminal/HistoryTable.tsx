@@ -13,20 +13,10 @@ interface HistoryTableProps {
   onFilterChange: (filter: FilterType) => void
 }
 
-function isPassEntry(item: HistoryEntry): boolean {
-  const pred = String(item.predicted_type || '').toUpperCase()
-  const stake = String(item.stake_units || item.recommendedStake || '').toUpperCase()
-  const tier = String(item.tier || '').toUpperCase()
-  return pred === 'PASS' || stake === '0U' || tier === 'PASS'
-}
-
 function OutcomeBadge({ item, actual }: { item: HistoryEntry; actual: string | null }) {
   const predicted = item.predicted_type
   if (!predicted || !actual) {
     return <span className="outcome-pill PENDING">PENDING</span>
-  }
-  if (isPassEntry(item)) {
-    return <span className="outcome-pill PASS">PASS</span>
   }
   const pred = predicted.toUpperCase()
   if (pred !== 'BIG' && pred !== 'SMALL') {
@@ -40,12 +30,14 @@ function OutcomeBadge({ item, actual }: { item: HistoryEntry; actual: string | n
   )
 }
 
-function SignalBadge({ type, isPass }: { type: string | null; isPass?: boolean }) {
+function SignalBadge({ type }: { type: string | null }) {
   if (!type) return <span className="text-[var(--text-muted)] text-[11px] font-mono">--</span>
   const upper = type.toUpperCase()
-  const variant = isPass ? 'PASS' : (upper === 'BIG' ? 'BIG' : upper === 'SMALL' ? 'SMALL' : 'PASS')
+  if (upper !== 'BIG' && upper !== 'SMALL') {
+    return <span className="text-[var(--text-muted)] text-[11px] font-mono">--</span>
+  }
   return (
-    <span className={cn('table-signal-badge', variant)}>
+    <span className={cn('table-signal-badge', upper)}>
       {upper}
     </span>
   )
@@ -74,7 +66,6 @@ export const HistoryTable = memo(function HistoryTable({ history, activeFilter, 
   const items = useMemo(() => {
     if (activeFilter === 'WINS') {
       return resolvedList.filter(h => {
-        if (isPassEntry(h)) return false
         const p = String(h.predicted_type || '').toUpperCase()
         const a = getCanonicalType(h)
         return (p === 'BIG' || p === 'SMALL') && Boolean(a) && p === a
@@ -82,7 +73,6 @@ export const HistoryTable = memo(function HistoryTable({ history, activeFilter, 
     }
     if (activeFilter === 'LOSSES') {
       return resolvedList.filter(h => {
-        if (isPassEntry(h)) return false
         const p = String(h.predicted_type || '').toUpperCase()
         const a = getCanonicalType(h)
         return (p === 'BIG' || p === 'SMALL') && Boolean(a) && p !== a
@@ -161,8 +151,7 @@ export const HistoryTable = memo(function HistoryTable({ history, activeFilter, 
                     ? item.actual_number
                     : '-'
                 const predType = item.predicted_type ? String(item.predicted_type).toUpperCase() : null
-                const passFlag = isPassEntry(item)
-                const isWin = !passFlag && (predType === 'BIG' || predType === 'SMALL') && actualType && predType === actualType
+                const isWin = (predType === 'BIG' || predType === 'SMALL') && actualType && predType === actualType
 
                 return (
                   <tr key={item.issue_number || idx} className={cn(isWin && 'row-win', idx === 0 && isNewEntry && 'row-new')}>
@@ -170,7 +159,7 @@ export const HistoryTable = memo(function HistoryTable({ history, activeFilter, 
                       {period4}
                     </td>
                     <td className="col-signal">
-                      <SignalBadge type={item.predicted_type} isPass={passFlag} />
+                      <SignalBadge type={item.predicted_type} />
                     </td>
                     <td className="col-result">
                       {actualType ? (

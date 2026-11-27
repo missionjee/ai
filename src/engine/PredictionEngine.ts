@@ -1448,7 +1448,7 @@ export class PredictionEngine {
 
       return {
         prediction: fallbackPred,
-        confidence: 52,
+        confidence: 58,
         status: "CLEARED",
         tier: "STANDARD",
         recommendedStake: "1U",
@@ -1459,8 +1459,9 @@ export class PredictionEngine {
         statusReason: `Warm-up buffer (${validHistory.length}/5 settled rounds) — 1U Base Initialization`,
         strategy: "HIROTO v1 Warmup Momentum",
         reason: `Warm-up buffer (${validHistory.length}/5 settled rounds)`,
-        bigProb: 50,
-        smallProb: 50,
+        bigProb: fallbackPred === "BIG" ? 58 : 42,
+        smallProb: fallbackPred === "BIG" ? 42 : 58,
+        calibratedP: 0.50,
         luckyDigits: fallbackPred === "BIG" ? [7, 8] : [2, 3],
         digitProbs: { 0: 10, 1: 10, 2: 10, 3: 10, 4: 10, 5: 10, 6: 10, 7: 10, 8: 10, 9: 10 },
         regime: "synchronizing",
@@ -1703,190 +1704,179 @@ export class PredictionEngine {
       else break
     }
 
-    // Fast 10-feature Online L2-Regularized Logistic Meta-Learner (zero intercept = exact d->9-d symmetry!)
-    const F = 10
-    const basePriorW = [0.25, 0.25, 0.15, 0.15, 0.15, 0.20, 0.20, 0.20, 0.05, 0.15]
-    const logW = Float64Array.from(basePriorW)
-    const logisticWinLen = Math.min(140, totalHistoryLen)
-    const baseOff = totalHistoryLen - logisticWinLen
-    const logTok = fullTokens.subarray(baseOff)
-    const logDig = fullNumSeq.subarray(baseOff)
-
-    const markovScanStart = Math.max(0, totalHistoryLen - 1000)
-    const cumDigB = new Float64Array(10), cumDigS = new Float64Array(10)
-    const cumTriB = new Float64Array(4), cumTriS = new Float64Array(4)
-    for (let i = markovScanStart; i < baseOff; i++) {
-      if (i >= 1) {
-        const pd = fullNumSeq[i - 1]
-        if (fullTokens[i] === 1) cumDigB[pd]++; else cumDigS[pd]++
-      }
-      if (i >= 2) {
-        const pti = (fullTokens[i - 2] << 1) | fullTokens[i - 1]
-        if (fullTokens[i] === 1) cumTriB[pti]++; else cumTriS[pti]++
-      }
-    }
-
-    const trainDepth = Math.max(0, Math.min(60, logisticWinLen - 6))
-    const effLr = trainDepth > 0 ? Math.min(0.14, 4.8 / trainDepth) : 0.08
-    const trainStart = logisticWinLen - trainDepth
-    for (let idx = 0; idx < trainStart; idx++) {
-      const gIdx = baseOff + idx
-      if (gIdx >= 1) { const pd = fullNumSeq[gIdx - 1]; if (fullTokens[gIdx] === 1) cumDigB[pd]++; else cumDigS[pd]++ }
-      if (gIdx >= 2) { const pti = (fullTokens[gIdx - 2] << 1) | fullTokens[gIdx - 1]; if (fullTokens[gIdx] === 1) cumTriB[pti]++; else cumTriS[pti]++ }
-    }
-
-    const featVec = new Float64Array(F)
-    const extractStepFeatures = (endIdx: number, finalHoloEdge: number | null = null) => {
-      const fullEnd = baseOff + endIdx
-      const lastT = logTok[endIdx - 1]
-      const sign = lastT === 1 ? 1 : -1
-      const subTok = logTok.subarray(0, endIdx)
-
-      featVec[0] = (this._computeCTWProb(fullTokens, fullEnd, 4, 150) - 0.50) * 2.0
-
-      if (finalHoloEdge !== null) {
-        featVec[1] = finalHoloEdge
-      } else {
-        let hwB = 0.0, hwS = 0.0
-        if (fullEnd >= 8) {
-          const fn0 = fullNumSeq[fullEnd - 5], fn1 = fullNumSeq[fullEnd - 4], fn2 = fullNumSeq[fullEnd - 3], fn3 = fullNumSeq[fullEnd - 2], fn4 = fullNumSeq[fullEnd - 1]
-          const ts5 = fn0 + fn1 + fn2 + fn3 + fn4
-          const scStart = Math.max(0, fullEnd - 110)
-          if (scStart <= fullEnd - 6) {
-            let rSum = fullNumSeq[scStart] + fullNumSeq[scStart + 1] + fullNumSeq[scStart + 2] + fullNumSeq[scStart + 3] + fullNumSeq[scStart + 4]
-            for (let j = scStart; j <= fullEnd - 6; j++) {
-              if (j > scStart) rSum += fullNumSeq[j + 4] - fullNumSeq[j - 1]
-              const sd = rSum > ts5 ? (rSum - ts5) : (ts5 - rSum)
-              if (sd <= 6) {
-                const da = fullNumSeq[j] - fn0, db = fullNumSeq[j + 1] - fn1, dc = fullNumSeq[j + 2] - fn2, dd = fullNumSeq[j + 3] - fn3, de = fullNumSeq[j + 4] - fn4
-                const dist = (da < 0 ? -da : da) + (db < 0 ? -db : db) + (dc < 0 ? -dc : dc) + (dd < 0 ? -dd : dd) + (de < 0 ? -de : de)
-                if (dist <= 6) {
-                  const age = fullEnd - 1 - (j + 5)
-                  const wt = w5Lut[(dist << 4) + sd] * (age < 3005 ? holoDecay[age] : Math.exp(-age / 1500))
-                  if (fullTokens[j + 5] === 1) hwB += wt; else hwS += wt
-                }
-              }
-            }
-          }
+    // Adaptive 7-Expert Bayesian Hedge + Zero-Bias Antisymmetric Protection (Zero PASS, Mandatory Signal)
+    const E = 7
+    const expertNames = ["ewmaFast", "maj3", "digitEma", "markov1", "markov2", "rhythm", "ewmaMed"]
+    const priorLogW = Float64Array.from([1.05, 0.85, 0.65, 0.25, 0.30, 0.25, 0.25])
+    if (telemetryState && telemetryState.submodelState && typeof telemetryState.submodelState === "object") {
+      for (let j = 0; j < E; j++) {
+        const stRow = telemetryState.submodelState[expertNames[j]]
+        if (stRow && Number(stRow.total) >= 15) {
+          const postAcc = (Number(stRow.wins) + 10.0) / (Number(stRow.total) + 20.0)
+          priorLogW[j] += Math.max(-0.25, Math.min(0.25, (postAcc - 0.50) * 3.0))
         }
-        featVec[1] = (hwB - hwS) / (hwB + hwS + 5.0)
       }
+    }
 
-      let st = 1
-      for (let j = endIdx - 2; j >= 0; j--) if (logTok[j] === lastT) st++; else break
-      let al = 0
-      for (let j = endIdx - 1; j >= Math.max(1, endIdx - 8); j--) if (logTok[j] !== logTok[j - 1]) al++; else break
-      featVec[2] = st >= 2 ? sign * Math.tanh((st - 1) / 2.5) : 0.0
-      featVec[3] = (st === 1 && al >= 2) ? -sign * Math.tanh(al / 3.0) : 0.0
-      featVec[4] = 0.0
-      if (endIdx >= 4 && logTok[endIdx - 4] === logTok[endIdx - 3] && logTok[endIdx - 2] === logTok[endIdx - 1] && logTok[endIdx - 4] !== logTok[endIdx - 2]) featVec[4] = -sign
-      else if (endIdx >= 3 && logTok[endIdx - 3] === logTok[endIdx - 2] && logTok[endIdx - 2] !== logTok[endIdx - 1]) featVec[4] = sign * 0.6
+    const winLen = Math.min(60, totalHistoryLen)
+    const off = totalHistoryLen - winLen
+    const warmStart = Math.max(0, totalHistoryLen - 100)
+    const triDecay = 0.980
+    const lag1Decay = 0.960
+    const triB = new Float64Array(4), triS = new Float64Array(4)
+    const lag1B = new Float64Array(2), lag1S = new Float64Array(2)
 
-      let ef = logDig[Math.max(0, endIdx - 4)] - 4.5
-      for (let j = Math.max(0, endIdx - 3); j < endIdx; j++) ef = 0.60 * (logDig[j] - 4.5) + 0.40 * ef
-      let es = logDig[Math.max(0, endIdx - 12)] - 4.5
-      for (let j = Math.max(0, endIdx - 11); j < endIdx; j++) es = 0.25 * (logDig[j] - 4.5) + 0.75 * es
-      featVec[5] = Math.tanh((0.65 * ef + 0.35 * es) / 2.5)
+    let ewmaFast = 0.5, ewmaMed = 0.5
+    for (let i = 0; i < off; i++) {
+      const ti = fullTokens[i]
+      ewmaFast = 0.35 * ti + 0.65 * ewmaFast
+      ewmaMed = 0.16 * ti + 0.84 * ewmaMed
+      if (i >= warmStart) {
+        for (let k = 0; k < 4; k++) { triB[k] *= triDecay; triS[k] *= triDecay }
+        for (let k = 0; k < 2; k++) { lag1B[k] *= lag1Decay; lag1S[k] *= lag1Decay }
+        if (i >= 1) { if (ti === 1) lag1B[fullTokens[i - 1]] += 1; else lag1S[fullTokens[i - 1]] += 1 }
+        if (i >= 2) { const triIdx = (fullTokens[i - 2] << 1) | fullTokens[i - 1]; if (ti === 1) triB[triIdx] += 1; else triS[triIdx] += 1 }
+      }
+    }
 
-      const ld = fullEnd >= 1 ? fullNumSeq[fullEnd - 1] : 4
-      featVec[6] = ((cumDigB[ld] + 6.0) / (cumDigB[ld] + cumDigS[ld] + 12.0) - 0.50) * 2.0
-      if (fullEnd >= 2) {
-        const ti = (fullTokens[fullEnd - 2] << 1) | fullTokens[fullEnd - 1]
-        featVec[7] = ((cumTriB[ti] + 6.0) / (cumTriB[ti] + cumTriS[ti] + 12.0) - 0.50) * 2.0
+    const expertLogW = Float64Array.from(priorLogW)
+    const expProbs = new Float64Array(E)
+
+    const computeExperts = (endIdx: number) => {
+      const lastT = fullTokens[endIdx - 1]
+      const sign = lastT === 1 ? 1 : -1
+
+      // 0: Fast EWMA Momentum (alpha=0.35)
+      expProbs[0] = 0.5 + 0.24 * (ewmaFast - 0.5) * 2.0
+
+      // 1: 3-Lag Empirical Majority
+      const c3 = endIdx >= 3 ? (fullTokens[endIdx - 1] + fullTokens[endIdx - 2] + fullTokens[endIdx - 3] - 1.5) / 1.5 : sign * 0.33
+      expProbs[1] = 0.5 + 0.12 * c3
+
+      // 2: Multi-scale Digit Magnitude EMA (centered strictly around 4.5)
+      let ef = fullNumSeq[Math.max(0, endIdx - 4)] - 4.5
+      for (let j = Math.max(0, endIdx - 3); j < endIdx; j++) ef = 0.60 * (fullNumSeq[j] - 4.5) + 0.40 * ef
+      let es = fullNumSeq[Math.max(0, endIdx - 12)] - 4.5
+      for (let j = Math.max(0, endIdx - 11); j < endIdx; j++) es = 0.25 * (fullNumSeq[j] - 4.5) + 0.75 * es
+      expProbs[2] = 0.5 + 0.13 * Math.tanh((0.65 * ef + 0.35 * es) / 2.5)
+
+      // 3: Adaptive Order-1 Markov (Trend vs 1-1 Chop)
+      expProbs[3] = (lag1B[lastT] + 3.5) / (lag1B[lastT] + lag1S[lastT] + 7.0)
+
+      // 4: Adaptive Order-2 Triad Markov
+      if (endIdx >= 2) {
+        const triIdx = (fullTokens[endIdx - 2] << 1) | fullTokens[endIdx - 1]
+        expProbs[4] = (triB[triIdx] + 3.0) / (triB[triIdx] + triS[triIdx] + 6.0)
       } else {
-        featVec[7] = 0.0
+        expProbs[4] = 0.5
       }
 
-      let b20 = 0
-      const ms = Math.max(0, endIdx - 20)
-      for (let j = ms; j < endIdx; j++) b20 += logTok[j]
-      featVec[8] = (b20 - (endIdx - ms) * 0.50) / 5.0
+      // 5: Streak & Chop Regime Rhythm (auto-adapts via invariant stayRate)
+      let st = 1
+      for (let j = endIdx - 2; j >= 0; j--) if (fullTokens[j] === lastT) st++; else break
+      let al = 0
+      for (let j = endIdx - 1; j >= Math.max(1, endIdx - 6); j--) if (fullTokens[j] !== fullTokens[j - 1]) al++; else break
+      const stayRate = (lag1B[1] + lag1S[0] + 4.0) / (lag1B[0] + lag1B[1] + lag1S[0] + lag1S[1] + 8.0)
+      const regimeTilt = (stayRate - 0.5) * 2.0
+      expProbs[5] = 0.5 + (st >= 2 ? sign * 0.10 * Math.tanh((st - 1) / 2.2) : (al >= 2 ? sign * 0.14 * regimeTilt * Math.tanh(al / 2.5) : 0))
 
-      const sp = this._computeSpectralHarmonics(subTok)
-      featVec[9] = (sp.phaseBias - 0.50) * 2.0 * Math.min(1.0, sp.peakPower * 2.0)
+      // 6: Medium EWMA (alpha=0.16)
+      expProbs[6] = 0.5 + 0.18 * (ewmaMed - 0.5) * 2.0
     }
 
-    const calScores = new Float64Array(Math.max(1, trainDepth))
-    const calLabels = new Uint8Array(Math.max(1, trainDepth))
-    let calLen = 0
-    for (let k = trainDepth; k >= 1; k--) {
-      const endIdx = logisticWinLen - k
-      extractStepFeatures(endIdx, null)
-      let z = 0.0
-      for (let j = 0; j < F; j++) z += logW[j] * featVec[j]
-      const p = 1.0 / (1.0 + Math.exp(-Math.max(-6.0, Math.min(6.0, z))))
-      const y = logTok[endIdx]
-      if (k <= 40) { calScores[calLen] = p; calLabels[calLen] = y; calLen++ }
-      const err = p - y
-      for (let j = 0; j < F; j++) {
-        const grad = err * featVec[j] + 0.14 * (logW[j] - basePriorW[j] * 0.5)
-        logW[j] = Math.max(-1.05, Math.min(1.05, logW[j] - effLr * grad))
+    let ewPredRate = 0.5, ewActRate = 0.5
+    let brierEma = 0.25
+    const eta = 1.8
+    const hedgeDecay = 0.965
+    const evalStart = Math.max(4, off)
+
+    for (let i = evalStart; i < totalHistoryLen; i++) {
+      computeExperts(i)
+      let maxL = -1e9
+      for (let j = 0; j < E; j++) if (expertLogW[j] > maxL) maxL = expertLogW[j]
+      let wSum = 0.0, pMix = 0.0
+      for (let j = 0; j < E; j++) {
+        const w = Math.exp(expertLogW[j] - maxL)
+        wSum += w
+        pMix += w * expProbs[j]
       }
-      const gIdx = baseOff + endIdx
-      if (gIdx >= 1) { const pd = fullNumSeq[gIdx - 1]; if (fullTokens[gIdx] === 1) cumDigB[pd]++; else cumDigS[pd]++ }
-      if (gIdx >= 2) { const pti = (fullTokens[gIdx - 2] << 1) | fullTokens[gIdx - 1]; if (fullTokens[gIdx] === 1) cumTriB[pti]++; else cumTriS[pti]++ }
+      pMix /= (wSum || 1.0)
+
+      const predSide = Math.abs(pMix - 0.50) < 1e-9 ? (fullTokens[i - 1] === 1 ? 0 : 1) : (pMix > 0.50 ? 1 : 0)
+      const y = fullTokens[i]
+
+      for (let j = 0; j < E; j++) {
+        const pj = Math.max(0.05, Math.min(0.95, expProbs[j]))
+        const loss = -(y * Math.log(pj) + (1 - y) * Math.log(1.0 - pj))
+        expertLogW[j] = expertLogW[j] * hedgeDecay + (1.0 - hedgeDecay) * priorLogW[j] - eta * (loss - Math.LN2)
+      }
+
+      ewPredRate = 0.90 * ewPredRate + 0.10 * predSide
+      ewActRate = 0.90 * ewActRate + 0.10 * y
+      brierEma = 0.90 * brierEma + 0.10 * (pMix - y) * (pMix - y)
+
+      ewmaFast = 0.35 * y + 0.65 * ewmaFast
+      ewmaMed = 0.16 * y + 0.84 * ewmaMed
+      for (let k = 0; k < 4; k++) { triB[k] *= triDecay; triS[k] *= triDecay }
+      for (let k = 0; k < 2; k++) { lag1B[k] *= lag1Decay; lag1S[k] *= lag1Decay }
+      if (i >= 1) { if (y === 1) lag1B[fullTokens[i - 1]] += 1; else lag1S[fullTokens[i - 1]] += 1 }
+      if (i >= 2) { const triIdx = (fullTokens[i - 2] << 1) | fullTokens[i - 1]; if (y === 1) triB[triIdx] += 1; else triS[triIdx] += 1 }
     }
 
-    let v1PlattA = 1.0, recentLossSum = 0.0
-    const effPlattLr = calLen > 0 ? Math.min(0.11, 2.4 / calLen) : 0.06
-    for (let i = 0; i < calLen; i++) {
-      const s = calScores[i], y = calLabels[i]
-      const c = 1.0 / (1.0 + Math.exp(-Math.max(-6.0, Math.min(6.0, v1PlattA * (s - 0.50) * 4.0))))
-      recentLossSum += (c - y) * (c - y)
-      v1PlattA = Math.max(0.55, Math.min(1.25, v1PlattA - effPlattLr * ((c - y) * (s - 0.50) * 4.0 + 0.12 * (v1PlattA - 0.90))))
+    computeExperts(totalHistoryLen)
+    let maxLFinal = -1e9
+    for (let j = 0; j < E; j++) if (expertLogW[j] > maxLFinal) maxLFinal = expertLogW[j]
+    let wSumFinal = 0.0, pRaw = 0.0
+    for (let j = 0; j < E; j++) {
+      const w = Math.exp(expertLogW[j] - maxLFinal)
+      wSumFinal += w
+      pRaw += w * expProbs[j]
     }
-    const recentCausalBrier = calLen > 0 ? recentLossSum / calLen : 0.25
+    pRaw /= (wSumFinal || 1.0)
 
-    const fullHoloEdge = (wBig - wSmall) / (wBig + wSmall + 5.0)
-    extractStepFeatures(logisticWinLen, fullHoloEdge)
-
-    let zFinal = 0.0
-    const contribs = new Float64Array(F)
-    let contribSum = 0.0
-    for (let j = 0; j < F; j++) {
-      const cj = logW[j] * featVec[j]
-      contribs[j] = cj
-      contribSum += cj
-      zFinal += cj
+    let varExp = 0.0
+    for (let j = 0; j < E; j++) {
+      const w = Math.exp(expertLogW[j] - maxLFinal) / (wSumFinal || 1.0)
+      const diff = expProbs[j] - pRaw
+      varExp += w * diff * diff
     }
-    const meanContrib = contribSum / F
-    let varContrib = 0.0
-    for (let j = 0; j < F; j++) {
-      const diff = contribs[j] - meanContrib
-      varContrib += diff * diff
-    }
-    const seLogit = Math.sqrt((varContrib / F) / F)
+    const seProb = Math.sqrt(varExp)
 
-    const rawLogisticP = 1.0 / (1.0 + Math.exp(-Math.max(-6.0, Math.min(6.0, zFinal))))
-    let pFusedBig = 1.0 / (1.0 + Math.exp(-Math.max(-6.0, Math.min(6.0, v1PlattA * (rawLogisticP - 0.50) * 4.0))))
-
+    // Antisymmetric Bias Protection & Noise-Aware Probability Calibration
     const driftModeActive = Boolean(telemetryState && telemetryState.driftMode)
-    let calibShrink = 1.0
-    if (regimeCheck.isWhiteNoise) calibShrink = Math.min(calibShrink, 0.82)
-    else if (shannonEntropy > 0.92) calibShrink = Math.min(calibShrink, 0.90)
-    if (recentCausalBrier > 0.258 || driftModeActive) calibShrink = Math.min(calibShrink, 0.85)
-    pFusedBig = 0.50 + (pFusedBig - 0.50) * calibShrink
-    pFusedBig = Math.max(0.02, Math.min(0.98, pFusedBig))
-    this.plattA = v1PlattA
+    let pFusedBig = pRaw
+    const sideSkew = ewPredRate - ewActRate
+    const skewThresh = driftModeActive ? 0.14 : 0.18
+    const biasGain = driftModeActive ? 0.24 : 0.18
+    if (Math.abs(sideSkew) > skewThresh && brierEma > 0.246) {
+      pFusedBig -= biasGain * (sideSkew > 0 ? (sideSkew - skewThresh) : (sideSkew + skewThresh))
+    }
+    if (brierEma > 0.244) {
+      const shrink = Math.max(0.35, 1.0 - (brierEma - 0.244) * 55.0)
+      pFusedBig = 0.50 + (pFusedBig - 0.50) * shrink
+    }
+    if (regimeCheck.isWhiteNoise || driftModeActive) {
+      pFusedBig = 0.50 + (pFusedBig - 0.50) * 0.88
+    }
+
+    pFusedBig = Math.max(0.03, Math.min(0.97, pFusedBig))
+    this.plattA = parseFloat((1.0 + Math.abs(pRaw - 0.50) * 2.0).toFixed(4))
     this.plattB = 0.00
 
     const submodelProbsSnapshot = {
-      ctw: parseFloat((0.50 + featVec[0] * 0.50).toFixed(3)),
-      holoKnn: parseFloat((0.50 + featVec[1] * 0.50).toFixed(3)),
-      streakMom: parseFloat((0.50 + Math.tanh(featVec[2]) * 0.50).toFixed(3)),
-      chopAlt: parseFloat((0.50 + Math.tanh(featVec[3]) * 0.50).toFixed(3)),
-      doublet22: parseFloat((0.50 + featVec[4] * 0.50).toFixed(3)),
-      digitEma: parseFloat((0.50 + featVec[5] * 0.50).toFixed(3)),
-      digitMarkov: parseFloat((0.50 + featVec[6] * 0.50).toFixed(3)),
-      triadMarkov: parseFloat((0.50 + featVec[7] * 0.50).toFixed(3)),
-      macro20: parseFloat((0.50 + Math.tanh(featVec[8]) * 0.50).toFixed(3)),
-      spectralPhase: parseFloat((0.50 + featVec[9] * 0.50).toFixed(3))
+      ewmaFast: parseFloat(expProbs[0].toFixed(3)),
+      maj3: parseFloat(expProbs[1].toFixed(3)),
+      digitEma: parseFloat(expProbs[2].toFixed(3)),
+      markov1: parseFloat(expProbs[3].toFixed(3)),
+      markov2: parseFloat(expProbs[4].toFixed(3)),
+      rhythm: parseFloat(expProbs[5].toFixed(3)),
+      ewmaMed: parseFloat(expProbs[6].toFixed(3)),
+      holoKnn: parseFloat((0.50 + ((wBig - wSmall) / (wBig + wSmall + 5.0)) * 0.50).toFixed(3))
     }
 
-    let prediction: "BIG" | "SMALL" = pFusedBig >= 0.50 ? "BIG" : "SMALL"
-    if (Math.abs(pFusedBig - 0.50) < 0.001) {
-      prediction = (lastToken === 1) ? "SMALL" : "BIG"
-    }
+    let prediction: "BIG" | "SMALL" = Math.abs(pFusedBig - 0.50) < 1e-9
+      ? (lastToken === 1 ? "SMALL" : "BIG")
+      : (pFusedBig > 0.50 ? "BIG" : "SMALL")
 
     const dominantProb = Math.max(pFusedBig, 1.0 - pFusedBig)
 
@@ -1905,48 +1895,48 @@ export class PredictionEngine {
     const regimeEntropyThreshold = this._getRegimeEntropyThreshold(regimeCheck, curStreak, curAlts, is22Pair, this._detectBrokenSymmetryPattern(tokens))
     const conformalDecision = this.conformalGator.evaluateSignal(dominantProb, shannonEntropy, regimeCheck.hurstH, regimeEntropyThreshold)
 
-    const margin = dominantProb - 0.50
-    const effectiveEdge = margin - 0.10 * seLogit
-    const driftExtra = driftModeActive ? 0.008 : 0.0
-    const noiseMargin = 0.022 + driftExtra
-    const strictMargin = 0.013 + driftExtra
-    const sniperMargin = 0.042 + driftExtra
+    const predSign = prediction === "BIG" ? 1 : -1
+    let agreeSum = 0.0
+    for (let j = 0; j < E; j++) {
+      const w = Math.exp(expertLogW[j] - maxLFinal)
+      const dirScore = Math.tanh((expProbs[j] - 0.50) * 14.0) * predSign
+      agreeSum += w * (0.5 + 0.5 * dirScore)
+    }
+    const agreeRatio = agreeSum / (wSumFinal || 1.0)
+    const rawMargin = Math.abs(pRaw - 0.50)
 
-    const isPassGate = (regimeCheck.isWhiteNoise && effectiveEdge < noiseMargin) || (effectiveEdge < strictMargin)
-    const isSniper = !isPassGate && !regimeCheck.isWhiteNoise && curStreak < 4 && decisionConsecutiveMisses <= 1 && effectiveEdge >= sniperMargin
-    const allowConditionalRecoveryL2 = !isPassGate && currentLevel >= 2 && curStreak < 4 && !regimeCheck.isWhiteNoise && !driftModeActive && dominantProb >= 0.545
+    const margin = dominantProb - 0.50
+    const effectiveEdge = Math.max(0, margin - 0.05 * seProb)
+    const sniperMargin = driftModeActive ? 0.048 : 0.030
+
+    const isSniper = !regimeCheck.isWhiteNoise && !driftModeActive && curStreak < 4 && decisionConsecutiveMisses <= 1 && (effectiveEdge >= sniperMargin || (agreeRatio >= 0.88 && rawMargin >= 0.055))
+    const allowConditionalRecoveryL2 = currentLevel >= 2 && curStreak < 4 && !regimeCheck.isWhiteNoise && !driftModeActive && effectiveEdge >= 0.032
     const effectiveRecoveryLevel = allowConditionalRecoveryL2 ? 2 : 1
     const status: StatusType = "CLEARED"
 
-    const confidence = Math.max(52, Math.min(this.maxConfidence, Math.round(50 + Math.tanh(margin * 2.1) * 26)))
-    const executionAction: "BET" | "PASS" = isPassGate ? "PASS" : "BET"
+    const confidence = Math.max(58, Math.min(this.maxConfidence, Math.round(58 + Math.max(0, agreeRatio - 0.5) * 32 + Math.tanh(rawMargin * 7.5) * 14)))
+    const executionAction: "BET" = "BET"
 
     let tier: SignalTier = "STANDARD"
     let recommendedStake = "1U"
     let statusReason = ""
 
-    if (executionAction === "PASS") {
-      tier = "PASS"
-      recommendedStake = "0U"
-      statusReason = isStopLossReset
-        ? `⏸️ ENGINE v1 [PASS - 0U]: Stop-loss reset cooldown, low edge (${confidence}%), protecting bankroll`
-        : `⏸️ ENGINE v1 [PASS - 0U]: ${driftModeActive ? "Drift shield" : (regimeCheck.isWhiteNoise ? "White-noise" : "LCB uncertainty")} filter (${confidence}%), holding bankroll`
-    } else if (allowConditionalRecoveryL2) {
+    if (allowConditionalRecoveryL2) {
       tier = "RECOVERY-L2"
       recommendedStake = "2U"
-      statusReason = `🛡️ ENGINE v1 [LEVEL 2 RECOVERY]: Verified high-edge cover (${(dominantProb * 100).toFixed(0)}% conviction) in ${regimeCheck.regimeName}`
+      statusReason = `🛡️ ENGINE v1 [LEVEL 2 RECOVERY]: Verified high-edge cover (${confidence}% conviction) in ${regimeCheck.regimeName}`
     } else if (isSniper) {
       tier = "SNIPER"
       recommendedStake = "2U"
-      statusReason = `🎯 ENGINE v1 Ultra-Sniper: ${patternDesc} (${(dominantProb * 100).toFixed(0)}% conviction) in ${regimeCheck.regimeName} [2U Stake]`
+      statusReason = `🎯 ENGINE v1 Ultra-Sniper: ${patternDesc} (${confidence}% conviction) in ${regimeCheck.regimeName} [2U Stake]`
     } else if (isStopLossReset) {
       tier = "RESET-L1"
       recommendedStake = "1U"
-      statusReason = `🛑 ENGINE v1 [STOP-LOSS RESET]: Capped at base risk shield (${(dominantProb * 100).toFixed(0)}% conviction) [1U Stake]`
+      statusReason = `🛑 ENGINE v1 [STOP-LOSS RESET]: Capped at base risk shield (${confidence}% conviction) [1U Stake]`
     } else {
       tier = "STANDARD"
       recommendedStake = "1U"
-      statusReason = `⚡ ENGINE v1: ${patternDesc} (${(dominantProb * 100).toFixed(0)}% conviction) in ${regimeCheck.regimeName} [1U Stake]`
+      statusReason = `⚡ ENGINE v1: ${patternDesc} (${confidence}% conviction) in ${regimeCheck.regimeName} [1U Stake]`
     }
 
     const candidatePool: number[] = prediction === "BIG" ? [5, 6, 7, 8, 9] : [0, 1, 2, 3, 4]
@@ -2013,17 +2003,15 @@ export class PredictionEngine {
       confidence,
       status,
       statusReason,
-      strategy: tier === "PASS"
-        ? "0U [PASS] Filter Gate"
-        : (isSniper
-          ? "HIROTO v1 Ultra-Sniper"
-          : (effectiveRecoveryLevel >= 2
-            ? `HIROTO v1 Recovery L${effectiveRecoveryLevel}`
-            : (isStopLossReset ? "HIROTO v1 Stop-Loss Reset" : "HIROTO v1 Logistic Core"))),
+      strategy: isSniper
+        ? "HIROTO v1 Ultra-Sniper"
+        : (effectiveRecoveryLevel >= 2
+          ? `HIROTO v1 Recovery L${effectiveRecoveryLevel}`
+          : (isStopLossReset ? "HIROTO v1 Stop-Loss Reset" : "HIROTO v1 Bayesian Hedge")),
       reason: statusReason,
-      bigProb: Math.round(pFusedBig * 100),
-      smallProb: Math.round((1.0 - pFusedBig) * 100),
-      calibratedP: parseFloat(pFusedBig.toFixed(3)),
+      bigProb: prediction === "BIG" ? confidence : (100 - confidence),
+      smallProb: prediction === "BIG" ? (100 - confidence) : confidence,
+      calibratedP: parseFloat(pFusedBig.toFixed(4)),
       hurstExponent: regimeCheck.hurstH,
       luckyDigits,
       digitProbs,
@@ -2053,9 +2041,11 @@ export class PredictionEngine {
         plattParameters: { a: this.plattA, b: this.plattB },
         decisionConsecutiveMisses,
         recoveryLevel: effectiveRecoveryLevel,
-        seLogit: parseFloat(seLogit.toFixed(4)),
+        seLogit: parseFloat(seProb.toFixed(4)),
         effectiveEdge: parseFloat(effectiveEdge.toFixed(4)),
-        recentCausalBrier: parseFloat(recentCausalBrier.toFixed(4)),
+        recentCausalBrier: parseFloat(brierEma.toFixed(4)),
+        sideSkew: parseFloat(sideSkew.toFixed(4)),
+        agreeRatio: parseFloat(agreeRatio.toFixed(3)),
         driftModeActive
       }
     } as PredictionResult

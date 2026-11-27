@@ -3,7 +3,7 @@
  */
 
 import { memo, useState } from 'react'
-import { Check, Copy, Crosshair, Flame, KeyRound, Lock, PauseCircle, RotateCcw, ShieldCheck, Zap } from 'lucide-react'
+import { Check, Copy, Crosshair, Flame, KeyRound, Lock, RotateCcw, ShieldCheck, Zap } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useCountdown } from '@/hooks/useCountdown'
 import type { PredictionResult } from '@/types'
@@ -57,11 +57,10 @@ export const PredictionHero = memo(function PredictionHero({
       : '0 · 1 · 2 · 3 · 4'
 
   const confidence = isLocked ? 0 : (prediction?.confidence || 0)
-  const isPass = Boolean(prediction && (prediction.tier === 'PASS' || prediction.recommendedStake === '0U'))
-  const isL3 = Boolean(!isPass && (prediction?.tier === 'MAX-COVER-L3' || prediction?.recoveryLevel === 3 || (prediction as any)?.recovery_level === 3))
-  const isL2 = Boolean(!isPass && !isL3 && (prediction?.tier === 'RECOVERY-L2' || prediction?.recoveryLevel === 2 || (prediction as any)?.recovery_level === 2))
-  const isResetL1 = Boolean(!isPass && !isL3 && !isL2 && prediction?.tier === 'RESET-L1')
-  const isSniper = Boolean(!isPass && !isL3 && !isL2 && !isResetL1 && (prediction?.tier === 'SNIPER' || prediction?.isSniper))
+  const isL3 = Boolean(prediction?.tier === 'MAX-COVER-L3' || prediction?.recoveryLevel === 3 || (prediction as any)?.recovery_level === 3)
+  const isL2 = Boolean(!isL3 && (prediction?.tier === 'RECOVERY-L2' || prediction?.recoveryLevel === 2 || (prediction as any)?.recovery_level === 2))
+  const isResetL1 = Boolean(!isL3 && !isL2 && prediction?.tier === 'RESET-L1')
+  const isSniper = Boolean(!isL3 && !isL2 && !isResetL1 && (prediction?.tier === 'SNIPER' || prediction?.isSniper))
 
   const defaultLuckyBig = [7, 8]
   const defaultLuckySmall = [2, 3]
@@ -120,12 +119,6 @@ export const PredictionHero = memo(function PredictionHero({
                 <span>SIGNAL LOCKED</span>
               </>
             )}
-            {!isLocked && isPass && (
-              <span className="inline-flex items-center gap-1.5 text-[var(--gold-primary)]">
-                <PauseCircle className="w-3 h-3 shrink-0" strokeWidth={2.5} />
-                <span>0U [PASS - FILTERED GATE]</span>
-              </span>
-            )}
             {!isLocked && isL3 && (
               <>
                 <Flame className="w-3 h-3 shrink-0" strokeWidth={2.5} />
@@ -150,7 +143,7 @@ export const PredictionHero = memo(function PredictionHero({
                 <span>v1 SNIPER [{prediction?.recommendedStake || '2U'}]</span>
               </>
             )}
-            {!isLocked && prediction && !isPass && !isL3 && !isL2 && !isResetL1 && !isSniper && (
+            {!isLocked && prediction && !isL3 && !isL2 && !isResetL1 && !isSniper && (
               <>
                 <Zap className="w-3 h-3 shrink-0" strokeWidth={2.5} />
                 <span>v1 CORE [{prediction?.recommendedStake || '1U'}]</span>
@@ -175,12 +168,9 @@ export const PredictionHero = memo(function PredictionHero({
               <div className="confidence-header">
                 <span>Quantitative Model Confidence</span>
                 <div className="flex items-center gap-2 shrink-0">
-                  {prediction?.recommendedStake && prediction.status !== 'HOLD' && (
-                    <span className={cn(
-                      'text-[10px] font-bold px-2 py-0.5 rounded-md border stake-tag',
-                      isPass && 'stake-pass'
-                    )}>
-                      {isPass ? 'ACTION: 0U [PASS]' : `STAKE: ${prediction.recommendedStake}`}
+                  {prediction?.recommendedStake && (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-md border stake-tag">
+                      STAKE: {prediction.recommendedStake}
                     </span>
                   )}
                   <strong>{confidence}%</strong>
@@ -188,7 +178,7 @@ export const PredictionHero = memo(function PredictionHero({
               </div>
               <div className="confidence-track">
                 <div
-                  className={cn('confidence-fill', isPass && 'pass-mode')}
+                  className="confidence-fill"
                   style={{ width: `${Math.min(100, Math.max(0, confidence))}%` }}
                 />
               </div>

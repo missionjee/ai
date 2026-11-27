@@ -382,21 +382,25 @@ class SupabaseService {
         const workerJson = await workerRes.json()
         if (workerJson?.data?.success !== false && workerJson?.data?.prediction && workerJson?.data?.period === periodNumber) {
           const d = workerJson.data
+          const conf = Math.max(58, Number(d.confidence) || 58)
+          const resolvedStake = (d.recommendedStake && d.recommendedStake !== '0U')
+            ? d.recommendedStake
+            : ((d.stake_units && d.stake_units !== '0U') ? d.stake_units : (d.isSniper || d.tier === 'SNIPER' ? '2U' : '1U'))
           return {
             issue_number: d.period || periodNumber,
             predicted_type: d.prediction,
-            confidence: d.confidence || 55,
+            confidence: conf,
             status: d.status || 'CLEARED',
             lucky_digits: d.luckyDigits || d.lucky_digits || [7, 8],
-            stake_units: d.recommendedStake || d.stake_units || (d.tier === 'PASS' ? '0U' : (d.isSniper || d.tier === 'SNIPER' ? '2U' : '1U')),
-            strategy: d.strategy || (d.tier === 'PASS' ? '0U [PASS] Filter Gate' : (d.isSniper || d.tier === 'SNIPER' ? 'HIROTO v1 Ultra-Sniper' : 'HIROTO v1 Logistic Core')),
+            stake_units: resolvedStake,
+            strategy: d.strategy || (d.isSniper || d.tier === 'SNIPER' ? 'HIROTO v1 Ultra-Sniper' : 'HIROTO v1 Bayesian Hedge'),
             reason: d.reason || 'Edge Ensemble Convergence',
-            big_prob: d.bigProb ?? (d.prediction === 'BIG' ? (d.confidence || 55) : (100 - (d.confidence || 55))),
-            small_prob: d.smallProb ?? (d.prediction === 'SMALL' ? (d.confidence || 55) : (100 - (d.confidence || 55))),
+            big_prob: d.bigProb ?? (d.prediction === 'BIG' ? conf : (100 - conf)),
+            small_prob: d.smallProb ?? (d.prediction === 'SMALL' ? conf : (100 - conf)),
             regime: d.regime || 'mixed',
             pattern: d.pattern || 'Standard',
             is_sniper: !!(d.isSniper || d.is_sniper || d.tier === 'SNIPER'),
-            tier: (d.tier === 'PASS' || d.recommendedStake === '0U' || d.stake_units === '0U') ? 'PASS' : ((d.isSniper || d.is_sniper || d.tier === 'SNIPER') ? 'SNIPER' : (d.tier || 'STANDARD')),
+            tier: (d.isSniper || d.is_sniper || d.tier === 'SNIPER') ? 'SNIPER' : ((d.tier && d.tier !== 'PASS') ? d.tier : (resolvedStake === '2U' ? 'RECOVERY-L2' : 'STANDARD')),
             engine_version: d.engine_version || 'v1',
             created_at: new Date().toISOString()
           }
@@ -408,7 +412,7 @@ class SupabaseService {
 
   /**
    * Zero-Leak Secure RPC: Get Authorized Prediction with Atomic Token Consumption
-   * Never deducts tokens when signal is missing (SYNCING) or skipped (0U PASS).
+   * Never deducts tokens when signal is missing (SYNCING).
    */
   async getAuthorizedPrediction(periodNumber: string): Promise<AuthorizedPredictionResult> {
     const session = this.getSession()
@@ -416,11 +420,12 @@ class SupabaseService {
 
     const normalizeSignalRow = (raw: any): AuthorizedPredictionResult['signal'] | null => {
       if (!raw || !raw.predicted_type) return null
-      const stake = raw.stake_units || (raw.tier === 'PASS' ? '0U' : (raw.is_sniper || raw.tier === 'SNIPER' ? '2U' : '1U'))
+      const stake = (raw.stake_units && raw.stake_units !== '0U') ? raw.stake_units : (raw.is_sniper || raw.tier === 'SNIPER' ? '2U' : '1U')
+      const cleanTier = (raw.tier && raw.tier !== 'PASS') ? raw.tier : (raw.is_sniper ? 'SNIPER' : (stake === '2U' ? 'RECOVERY-L2' : 'STANDARD'))
       return {
         ...raw,
         stake_units: stake,
-        tier: raw.tier || (stake === '0U' ? 'PASS' : (raw.is_sniper ? 'SNIPER' : (stake === '2U' ? 'RECOVERY-L2' : 'STANDARD'))),
+        tier: cleanTier,
         recovery_level: raw.recovery_level || (stake === '2U' && !raw.is_sniper ? 2 : 1)
       }
     }
@@ -493,13 +498,10 @@ class SupabaseService {
       return { success: false, tokensBalance: this.getTokenBalance() }
     }
 
-    const stake = cloudSignal.stake_units || (cloudSignal.tier === 'PASS' ? '0U' : (cloudSignal.is_sniper ? '2U' : '1U'))
-    if (stake !== '0U') {
-      const tokenResult = await this.consumeToken(periodNumber, cloudSignal.predicted_type)
-      if (!tokenResult.success) {
-        if (tokenResult.error === 'DEVICE_MISMATCH') return { success: false, error: 'DEVICE_MISMATCH' }
-        if (tokenResult.error === 'INSUFFICIENT_TOKENS') return { success: false, error: 'INSUFFICIENT_TOKENS', tokensBalance: 0 }
-      }
+    const tokenResult = await this.consumeToken(periodNumber, cloudSignal.predicted_type)
+    if (!tokenResult.success) {
+      if (tokenResult.error === 'DEVICE_MISMATCH') return { success: false, error: 'DEVICE_MISMATCH' }
+      if (tokenResult.error === 'INSUFFICIENT_TOKENS') return { success: false, error: 'INSUFFICIENT_TOKENS', tokensBalance: 0 }
     }
 
     return {

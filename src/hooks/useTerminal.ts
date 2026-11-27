@@ -153,8 +153,7 @@ export function useTerminal() {
       const hasNum = h.actual_number !== null && h.actual_number !== undefined
       const hasRes = h.actual_result !== null && h.actual_result !== undefined && String(h.actual_result).toLowerCase() !== 'waiting'
       const predUpper = String(h.predicted_type || '').toUpperCase()
-      const isPass = h.tier === 'PASS' || h.stake_units === '0U' || h.recommendedStake === '0U' || predUpper === 'PASS'
-      return (hasNum || hasRes) && (predUpper === 'BIG' || predUpper === 'SMALL') && !isPass
+      return (hasNum || hasRes) && (predUpper === 'BIG' || predUpper === 'SMALL')
     })
     for (const h of resolved) {
       const num = (h.actual_number !== null && h.actual_number !== undefined && !isNaN(Number(h.actual_number)))
@@ -228,8 +227,10 @@ export function useTerminal() {
 
             const cloudIsSniper = s.is_sniper !== undefined ? !!s.is_sniper : (s.tier === 'SNIPER' || !!existing?.isSniper || !!existing?.is_sniper)
             const cloudRecoveryLevel = s.recovery_level || (s as any).recoveryLevel || existing?.recovery_level || existing?.recoveryLevel || 1
-            const cloudTier = s.tier || existing?.tier || (s.stake_units === '0U' ? 'PASS' : (cloudRecoveryLevel === 3 ? 'MAX-COVER-L3' : (cloudRecoveryLevel === 2 ? 'RECOVERY-L2' : (cloudIsSniper ? 'SNIPER' : 'STANDARD'))))
-            const cloudStake = s.stake_units || existing?.stake_units || existing?.recommendedStake || (cloudTier === 'PASS' ? '0U' : (cloudTier === 'MAX-COVER-L3' ? '4U' : ((cloudTier === 'RECOVERY-L2' || cloudIsSniper) ? '2U' : '1U')))
+            const rawTier = s.tier || existing?.tier
+            const rawStake = s.stake_units || existing?.stake_units || existing?.recommendedStake
+            const cloudTier = (rawTier && rawTier !== 'PASS') ? rawTier : (cloudRecoveryLevel === 3 ? 'MAX-COVER-L3' : (cloudRecoveryLevel === 2 ? 'RECOVERY-L2' : (cloudIsSniper ? 'SNIPER' : 'STANDARD')))
+            const cloudStake = (rawStake && rawStake !== '0U') ? rawStake : (cloudTier === 'MAX-COVER-L3' ? '4U' : ((cloudTier === 'RECOVERY-L2' || cloudIsSniper) ? '2U' : '1U'))
 
             historyMap.set(k, {
               issue_number: k,
@@ -386,21 +387,22 @@ export function useTerminal() {
           const centralDigits = ensureLuckyDigits(currentTargetEntry.lucky_digits, targetPredUpper)
           const isSniper = !!(currentTargetEntry.isSniper ?? currentTargetEntry.is_sniper ?? (currentTargetEntry.tier === 'SNIPER'))
           const recoveryLevel = currentTargetEntry.recovery_level || currentTargetEntry.recoveryLevel || 1
-          const tier: SignalTier = (currentTargetEntry.tier as SignalTier) || (currentTargetEntry.stake_units === '0U' || currentTargetEntry.recommendedStake === '0U' ? 'PASS' : (recoveryLevel === 3 ? 'MAX-COVER-L3' : (recoveryLevel === 2 ? 'RECOVERY-L2' : (isSniper ? 'SNIPER' : 'STANDARD'))))
-          const recommendedStake = currentTargetEntry.recommendedStake || currentTargetEntry.stake_units || (tier === 'PASS' ? '0U' : (tier === 'MAX-COVER-L3' ? '4U' : ((tier === 'RECOVERY-L2' || isSniper) ? '2U' : '1U')))
-          const strategy = sanitizeEngineLabel(currentTargetEntry.strategy) || (tier === 'PASS' ? '0U [PASS] Filter Gate' : (tier === 'MAX-COVER-L3' ? 'HIROTO v1 Level 3 Recovery' : (tier === 'RECOVERY-L2' ? 'HIROTO v1 Recovery L2' : (isSniper ? 'HIROTO v1 Ultra-Sniper' : 'HIROTO v1 Logistic Core'))))
-          const statusReason = sanitizeEngineLabel(currentTargetEntry.reason) || (tier === 'PASS' ? `⏸️ ENGINE v1 [PASS - 0U]: Low edge / noise filter, holding bankroll` : (isSniper ? `🎯 ENGINE v1 Ultra-Sniper [${recommendedStake} Stake]` : (tier === 'MAX-COVER-L3' ? `🔥 ENGINE v1 [LEVEL 3 MAX COVER]: 4U cover` : (tier === 'RECOVERY-L2' ? `🛡️ ENGINE v1 [LEVEL 2 RECOVERY]: 2U verified cover` : `⚡ ENGINE v1 [${recommendedStake} Stake]`))))
+          const tier: SignalTier = (currentTargetEntry.tier && currentTargetEntry.tier !== 'PASS' ? currentTargetEntry.tier as SignalTier : (recoveryLevel === 3 ? 'MAX-COVER-L3' : (recoveryLevel === 2 ? 'RECOVERY-L2' : (isSniper ? 'SNIPER' : 'STANDARD'))))
+          const rawStake = currentTargetEntry.recommendedStake || currentTargetEntry.stake_units
+          const recommendedStake = (rawStake && rawStake !== '0U') ? rawStake : (tier === 'MAX-COVER-L3' ? '4U' : ((tier === 'RECOVERY-L2' || isSniper) ? '2U' : '1U'))
+          const strategy = sanitizeEngineLabel(currentTargetEntry.strategy) || (tier === 'MAX-COVER-L3' ? 'HIROTO v1 Level 3 Recovery' : (tier === 'RECOVERY-L2' ? 'HIROTO v1 Recovery L2' : (isSniper ? 'HIROTO v1 Ultra-Sniper' : 'HIROTO v1 Bayesian Hedge')))
+          const statusReason = sanitizeEngineLabel(currentTargetEntry.reason) || (isSniper ? `🎯 ENGINE v1 Ultra-Sniper [${recommendedStake} Stake]` : (tier === 'MAX-COVER-L3' ? `🔥 ENGINE v1 [LEVEL 3 MAX COVER]: 4U cover` : (tier === 'RECOVERY-L2' ? `🛡️ ENGINE v1 [LEVEL 2 RECOVERY]: 2U verified cover` : `⚡ ENGINE v1 [${recommendedStake} Stake]`)))
 
           prediction = {
             prediction: targetPredUpper as 'BIG' | 'SMALL',
-            confidence: currentTargetEntry.prediction_confidence || 54,
+            confidence: currentTargetEntry.prediction_confidence || 58,
             status: (currentTargetEntry.status as any) || 'CLEARED',
             statusReason,
             luckyDigits: centralDigits,
             strategy,
             reason: sanitizeEngineLabel(currentTargetEntry.reason) || 'Central Model Consensus',
-            bigProb: targetPredUpper === 'BIG' ? (currentTargetEntry.prediction_confidence || 54) : (100 - (currentTargetEntry.prediction_confidence || 54)),
-            smallProb: targetPredUpper === 'SMALL' ? (currentTargetEntry.prediction_confidence || 54) : (100 - (currentTargetEntry.prediction_confidence || 54)),
+            bigProb: targetPredUpper === 'BIG' ? (currentTargetEntry.prediction_confidence || 58) : (100 - (currentTargetEntry.prediction_confidence || 58)),
+            smallProb: targetPredUpper === 'SMALL' ? (currentTargetEntry.prediction_confidence || 58) : (100 - (currentTargetEntry.prediction_confidence || 58)),
             regime: 'mixed',
             pattern: 'Standard',
             isSniper,
@@ -451,13 +453,13 @@ export function useTerminal() {
                   return
                 }
                 const cloudPred: 'BIG' | 'SMALL' = rawCloudPred
-                const cloudConf = s.confidence || s.prediction_confidence || 54
+                const cloudConf = s.confidence || s.prediction_confidence || 58
                 const cloudStatus = (s.status as any) || (s.prediction_status as any) || 'CLEARED'
                 const cloudDigits = ensureLuckyDigits(s.lucky_digits || s.luckyDigits, cloudPred)
                 const cloudIsSniper = s.is_sniper !== undefined ? !!s.is_sniper : (s.tier === 'SNIPER')
                 const cloudRecovery = s.recovery_level || s.recoveryLevel || 1
-                const cloudTier: SignalTier = (s.tier as SignalTier) || (s.stake_units === '0U' ? 'PASS' : (cloudRecovery === 3 ? 'MAX-COVER-L3' : (cloudRecovery === 2 ? 'RECOVERY-L2' : (cloudIsSniper ? 'SNIPER' : 'STANDARD'))))
-                const cloudStake = s.stake_units || (cloudTier === 'PASS' ? '0U' : (cloudTier === 'MAX-COVER-L3' ? '4U' : ((cloudTier === 'RECOVERY-L2' || cloudIsSniper) ? '2U' : '1U')))
+                const cloudTier: SignalTier = (s.tier && s.tier !== 'PASS' ? s.tier as SignalTier : (cloudRecovery === 3 ? 'MAX-COVER-L3' : (cloudRecovery === 2 ? 'RECOVERY-L2' : (cloudIsSniper ? 'SNIPER' : 'STANDARD'))))
+                const cloudStake = (s.stake_units && s.stake_units !== '0U') ? s.stake_units : (cloudTier === 'MAX-COVER-L3' ? '4U' : ((cloudTier === 'RECOVERY-L2' || cloudIsSniper) ? '2U' : '1U'))
 
                 // Update history map & universal cache with central signal
                 const entry = historyMap.get(currentTargetPeriod)
@@ -481,10 +483,10 @@ export function useTerminal() {
                   if (prev.targetPeriod !== currentTargetPeriod) return prev
                   const isSniper = cloudIsSniper || prev.prediction?.isSniper || targetPeriodPredictionRef.current?.prediction.isSniper || false
                   const recoveryLevel = cloudRecovery || prev.prediction?.recoveryLevel || 1
-                  const tier: SignalTier = (cloudTier || prev.prediction?.tier || (cloudStake === '0U' ? 'PASS' : (isSniper ? 'SNIPER' : 'STANDARD'))) as SignalTier
-                  const recommendedStake = cloudStake || prev.prediction?.recommendedStake || (tier === 'PASS' ? '0U' : (tier === 'MAX-COVER-L3' ? '4U' : ((tier === 'RECOVERY-L2' || isSniper) ? '2U' : '1U')))
-                  const strategy = sanitizeEngineLabel(s.strategy || s.strategy_used) || prev.prediction?.strategy || (tier === 'PASS' ? '0U [PASS] Filter Gate' : (tier === 'MAX-COVER-L3' ? 'HIROTO v1 Level 3 Recovery' : (tier === 'RECOVERY-L2' ? 'HIROTO v1 Recovery L2' : (isSniper ? 'HIROTO v1 Ultra-Sniper' : 'HIROTO v1 Logistic Core'))))
-                  const statusReason = sanitizeEngineLabel(s.statusReason || s.reason) || prev.prediction?.statusReason || (tier === 'PASS' ? `⏸️ ENGINE v1 [PASS - 0U]: Low edge / noise filter, holding bankroll` : (tier === 'MAX-COVER-L3' ? `🔥 ENGINE v1 [LEVEL 3 MAX COVER]: 4U cover` : (tier === 'RECOVERY-L2' ? `🛡️ ENGINE v1 [LEVEL 2 RECOVERY]: 2U verified cover` : (isSniper ? `🎯 ENGINE v1 Ultra-Sniper Signal [2U Stake]` : `⚡ ENGINE v1 Standard Signal [1U Stake]`))))
+                  const tier: SignalTier = (cloudTier || (prev.prediction?.tier as SignalTier) || (isSniper ? 'SNIPER' : 'STANDARD')) as SignalTier
+                  const recommendedStake = cloudStake || prev.prediction?.recommendedStake || (tier === 'MAX-COVER-L3' ? '4U' : ((tier === 'RECOVERY-L2' || isSniper) ? '2U' : '1U'))
+                  const strategy = sanitizeEngineLabel(s.strategy || s.strategy_used) || prev.prediction?.strategy || (tier === 'MAX-COVER-L3' ? 'HIROTO v1 Level 3 Recovery' : (tier === 'RECOVERY-L2' ? 'HIROTO v1 Recovery L2' : (isSniper ? 'HIROTO v1 Ultra-Sniper' : 'HIROTO v1 Bayesian Hedge')))
+                  const statusReason = sanitizeEngineLabel(s.statusReason || s.reason) || prev.prediction?.statusReason || (tier === 'MAX-COVER-L3' ? `🔥 ENGINE v1 [LEVEL 3 MAX COVER]: 4U cover` : (tier === 'RECOVERY-L2' ? `🛡️ ENGINE v1 [LEVEL 2 RECOVERY]: 2U verified cover` : (isSniper ? `🎯 ENGINE v1 Ultra-Sniper Signal [2U Stake]` : `⚡ ENGINE v1 Standard Signal [1U Stake]`)))
 
                   const updatedPred: PredictionResult = {
                     prediction: cloudPred,

@@ -310,7 +310,7 @@
     background-color: transparent;
   }
 
-  /* Background Image Layer (/bg.jpg) behind all glass content */
+  /* Outer Ambient Backdrop Layer (behind mother container) */
   body::before {
     content: "";
     position: fixed;
@@ -319,12 +319,7 @@
     height: 100vh;
     background-color: var(--bg-base);
     background-image:
-      radial-gradient(ellipse 72% 48% at 50% 18%, rgba(56, 189, 248, 0.14) 0%, transparent 68%),
-      url('/bg.jpg');
-    background-position: center center, center center;
-    background-size: cover, cover;
-    background-repeat: no-repeat, no-repeat;
-    opacity: 0.92;
+      radial-gradient(ellipse 76% 52% at 50% 18%, rgba(56, 189, 248, 0.10) 0%, transparent 72%);
     z-index: -2;
     pointer-events: none;
     transform: translate3d(0, 0, 0);
@@ -332,12 +327,8 @@
 
   html.theme-white body::before {
     background-color: transparent;
-    background-image: url('/bg.jpg');
-    background-position: center center;
-    background-size: cover;
-    background-repeat: no-repeat;
-    filter: invert(1) hue-rotate(180deg) brightness(1.08);
-    opacity: 0.15;
+    background-image:
+      radial-gradient(ellipse 76% 52% at 50% 18%, rgba(56, 189, 248, 0.12) 0%, transparent 72%);
   }
 
   /* Atmospheric Depth Blooms + Precision Micro-Grid */
@@ -434,7 +425,7 @@
   .glass-enter-3 { animation-delay: 110ms; }
   .glass-enter-4 { animation-delay: 165ms; }
 
-  /* Mother Container — Outer Frosted Glass Chassis Wrapping All Dashboard Modules */
+  /* Mother Container — Outer Frosted Glass Chassis with Embedded /bg.jpg Layer */
   .mother-container {
     background: var(--mother-glass-bg);
     backdrop-filter: var(--glass-blur);
@@ -453,6 +444,11 @@
     contain: layout style;
   }
 
+  .mother-container > * {
+    position: relative;
+    z-index: 1;
+  }
+
   .mother-container::before {
     content: "";
     position: absolute;
@@ -461,7 +457,37 @@
     right: 8%;
     height: 1px;
     background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.28) 35%, rgba(245, 158, 11, 0.35) 50%, rgba(56, 189, 248, 0.30) 65%, transparent 100%);
+    z-index: 2;
     pointer-events: none;
+  }
+
+  .mother-container::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background-image:
+      radial-gradient(ellipse 78% 48% at 50% 22%, rgba(56, 189, 248, 0.16) 0%, transparent 72%),
+      radial-gradient(ellipse 70% 42% at 50% 80%, rgba(245, 158, 11, 0.08) 0%, transparent 70%),
+      url('/bg.jpg');
+    background-position: center center, center center, center center;
+    background-size: cover, cover, cover;
+    background-repeat: no-repeat, no-repeat, no-repeat;
+    opacity: 0.94;
+    filter: brightness(1.48) contrast(1.16);
+    mix-blend-mode: screen;
+    z-index: 0;
+    pointer-events: none;
+  }
+
+  html.theme-white .mother-container::after {
+    background-image: url('/bg.jpg');
+    background-position: center center;
+    background-size: cover;
+    background-repeat: no-repeat;
+    filter: invert(1) hue-rotate(180deg) contrast(1.38);
+    opacity: 0.38;
+    mix-blend-mode: multiply;
   }
 
   /* 1. Top Header — Solid Frosted Glass */
@@ -1132,11 +1158,6 @@
     box-shadow: 0 0 10px rgba(16, 185, 129, 0.32);
   }
 
-  .confidence-fill.pass-mode {
-    background: linear-gradient(90deg, #b45309 0%, #d97706 60%, #fbbf24 100%);
-    box-shadow: 0 0 10px rgba(245, 158, 11, 0.25);
-  }
-
   .confidence-fill::after {
     content: "";
     position: absolute;
@@ -1151,12 +1172,6 @@
     color: var(--emerald-accent);
     border: 1px solid rgba(16, 185, 129, 0.32);
     font-weight: 800;
-  }
-
-  .stake-tag.stake-pass {
-    background: rgba(245, 158, 11, 0.12);
-    color: var(--gold-primary);
-    border: 1px solid rgba(245, 158, 11, 0.34);
   }
 
   /* Action Bar Row */
@@ -1452,11 +1467,6 @@
     color: var(--text-main);
   }
 
-  .table-signal-badge.PASS {
-    color: var(--text-muted);
-    opacity: 0.78;
-  }
-
   .result-group {
     display: inline-flex;
     align-items: center;
@@ -1515,8 +1525,7 @@
     font-weight: 900;
   }
 
-  .outcome-pill.PENDING,
-  .outcome-pill.PASS {
+  .outcome-pill.PENDING {
     background: var(--pill-bg);
     border: 1px solid var(--pill-border);
     color: var(--text-muted);

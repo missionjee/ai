@@ -94,7 +94,7 @@ create index if not exists idx_global_signals_settled_wingo
     where actual_number is not null and issue_number like '20%';
 create index if not exists idx_global_signals_active_bets_wingo
     on public.global_signals (issue_number desc)
-    where issue_number like '20%' and stake_units <> '0U' and predicted_type is not null;
+    where issue_number like '20%' and predicted_type in ('BIG', 'SMALL');
 create index if not exists idx_global_signals_unsettled_wingo
     on public.global_signals (issue_number desc)
     where issue_number like '20%' and actual_number is null;
@@ -349,7 +349,7 @@ begin
     from public.global_signals
     where issue_number = p_period;
 
-    if v_prediction_type is null or upper(v_prediction_type) not in ('BIG', 'SMALL', 'PASS') then
+    if v_prediction_type is null or upper(v_prediction_type) not in ('BIG', 'SMALL') then
         v_prediction_type := nullif(upper(trim(coalesce(p_prediction_type, ''))), '');
     end if;
 
@@ -440,15 +440,6 @@ begin
             'status', 'SYNCING',
             'tokens_balance', v_user.tokens_balance,
             'signal', null
-        );
-    end if;
-
-    if coalesce(v_signal.stake_units, '1U') = '0U' then
-        return json_build_object(
-            'success', true,
-            'status', 'UNLOCKED',
-            'tokens_balance', v_user.tokens_balance,
-            'signal', row_to_json(v_signal)
         );
     end if;
 
